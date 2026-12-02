@@ -1,10 +1,12 @@
 """Tests for the GitHub backend scripts (kbgit.py, package.py --commit). Standard library and git only."""
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
 import tempfile
+import threading
 import unittest
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -225,13 +227,13 @@ class KbgitBranchTest(Repo):
         self.assertIn("pushed: ", run("kbgit.py", "commit", self.b, "--title", "x", "--path", "02_B.md").stdout)
         self.assertEqual(git(self.origin, "branch", "--format=%(refname:short)").split(), ["main"])
 
-    def test_read_only_sync_switches_and_fast_forwards(self):
+    def test_read_only_sync_retains_nondefault_branch(self):
         self.session_branch(self.b)  # the local main stays behind
         write(os.path.join(self.a, "02_A.md"), "a\n")
         run("kbgit.py", "commit", self.a, "--title", "x", "--path", "02_A.md")
         out = run("kbgit.py", "sync", self.b, "--read-only").stdout
-        self.assertIn("switched from claude/session-x to main", out)
-        self.assertIn("updated: 1 new commit(s)", out)
+        self.assertIn("non-default branch retained", out)
+        self.assertEqual(git(self.b, "branch", "--show-current").strip(), "claude/session-x")
 
     def test_stays_on_a_branch_with_its_own_commits_or_changes(self):
         self.session_branch(self.b)
@@ -244,7 +246,7 @@ class KbgitBranchTest(Repo):
         self.assertEqual(p.returncode, 3)
         self.assertIn("1 commit(s) on claude/session-x are not on main", p.stdout)
         p = run("kbgit.py", "sync", self.b, "--read-only")
-        self.assertIn("Using the local copy, which may not be current.", p.stdout)
+        self.assertIn("local freshness not verified", p.stdout)
         self.assertEqual(git(self.b, "branch", "--show-current").strip(), "claude/session-x")
 
     def test_commit_refused_off_the_default_branch(self):
@@ -271,6 +273,49 @@ class KbgitBranchTest(Repo):
         self.assertIn("pushed: ", p.stdout)
         self.assertIn("push rejected", p.stderr)
         self.assertEqual(git(self.origin, "rev-parse", "main"), git(self.a, "rev-parse", "HEAD"))
+
+    def test_push_always_rejected_reports_the_kind(self):
+        hook = os.path.join(self.origin, "hooks", "pre-receive")
+        write(hook, '#!/bin/sh\necho busy >&2; exit 1\n')
+        os.chmod(hook, 0o755)
+        write(os.path.join(self.a, "02_A.md"), "a\n")
+        p = run("kbgit.py", "commit", self.a, "--title", "x", "--path", "02_A.md", check=False)
+        self.assertEqual(p.returncode, 5)
+        self.assertIn("push failure kind: rejected", p.stdout)
+        self.assertIn("try 6 of 6", p.stderr)
+
+    def test_commit_pushes_while_another_fetch_writes_fetch_head(self):
+        """A background fetch of another branch (the usage-log flush) overwrites .git/FETCH_HEAD; the
+        commit's own update must not read it (git pull did, and failed with "Cannot rebase onto
+        multiple branches" or rebased onto the wrong branch)."""
+        git(self.b, "checkout", "-q", "--orphan", "kb-usage-log")
+        git(self.b, "commit", "-q", "--allow-empty", "-m", "log")
+        git(self.b, "push", "-q", "origin", "kb-usage-log")
+        git(self.b, "checkout", "-q", "main")
+        stop = threading.Event()
+
+        def fetch_log():
+            while not stop.is_set():
+                subprocess.run(["git", "-C", self.a, "fetch", "-q", "--no-tags", "origin",
+                                "+refs/heads/kb-usage-log:refs/kb-usage/remote"], capture_output=True, env=ENV)
+
+        t = threading.Thread(target=fetch_log)
+        t.start()
+        try:
+            for i in range(8):
+                git(self.b, "pull", "-q", "--rebase", "origin", "main")
+                write(os.path.join(self.b, f"02_B{i}.md"), "b\n")
+                git(self.b, "add", f"02_B{i}.md")
+                git(self.b, "commit", "-q", "-m", f"b{i}")
+                git(self.b, "push", "-q", "origin", "main")
+                write(os.path.join(self.a, f"02_A{i}.md"), "a\n")
+                p = run("kbgit.py", "commit", self.a, "--title", f"x{i}", "--path", f"02_A{i}.md", check=False)
+                self.assertIn("pushed: ", p.stdout, p.stdout + p.stderr)
+        finally:
+            stop.set()
+            t.join()
+        self.assertEqual(git(self.origin, "rev-parse", "main"), git(self.a, "rev-parse", "HEAD"))
+        self.assertEqual(len(git(self.a, "log", "--format=%h", "main").split()), 17)
 
 
 QUERY = os.path.join(ROOT, "skills", "kb-query", "scripts", "kbfind.py")
@@ -316,8 +361,12 @@ class NoteTest(Repo):
         self.assertIn("backlog: 1 note(s) waiting, oldest ", out)
         self.assertTrue(self.last(self.a, "%s").startswith("Quick note: "))
         self.assertEqual(self.last(self.a, "%an"), "Zhang San")
-        out = self.save("周五前发 方案/初稿！", "second\n").stdout  # same minute, same topic
-        self.assertRegex(out, r"written: Quick-Notes/\d{8}-\d{4}-2_周五前发-方案-初稿\.md")
+        first_path = re.search(r"written: (Quick-Notes/[^\n]+?\.md)", out).group(1)
+        out = self.save("周五前发 方案/初稿！", "second\n").stdout
+        second_path = re.search(r"written: (Quick-Notes/[^\n]+?\.md)", out).group(1)
+        self.assertNotEqual(first_path, second_path)
+        if re.search(r'\d{8}-\d{4}', first_path).group() == re.search(r'\d{8}-\d{4}', second_path).group():
+            self.assertIn("-2_", second_path)  # Same-minute collision; minute rollover also remains unique.
         self.assertEqual(git(self.origin, "rev-parse", "main"), git(self.a, "rev-parse", "HEAD"))
 
     def test_syncs_first_from_a_session_branch(self):
@@ -361,10 +410,11 @@ class PackageCommitTest(Repo):
         p = run("package.py", "preview", out, "--library", self.a, "--plan", os.path.join(work, "plan.json"),
                 "--in-place", "--confirmed", "--commit", "入库：1 个文件")
         self.assertIn("Overwritten in place", p.stdout)
-        self.assertIn("  write   | 02_Health_Report_A.md", p.stdout)
+        self.assertIn("files with recoverable checkpoints", p.stdout)
         self.assertIn("pushed: ", p.stdout)
         files = git(self.a, "show", "--name-only", "--format=", "HEAD").split()
-        self.assertEqual(sorted(files), ["00_Spec.md", "01_File-Index.md", "02_Health_Report_A.md"])
+        self.assertEqual(sorted(files), ["00_Spec.md", "01_File-Index.md", "02_Health_Report_A.md",
+            "Entities/records/catalog.json", "Entities/records/pending.json", "Entities/records/state.json"])
         self.assertIn("?? stray.md", git(self.a, "status", "--porcelain"))
         self.assertEqual(self.last(self.a, "%an"), "Zhang San")
 

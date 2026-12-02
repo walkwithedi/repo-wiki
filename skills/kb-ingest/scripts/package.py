@@ -46,18 +46,26 @@ stamps from its "timezone" and the file name limit from --max-name-len (Table D)
 Results on stdout, logs on stderr. Exit codes: 0 ok, 2 bad input, 3 check failed, 4 I/O error.
 """
 import argparse
+import hashlib
+import base64
 import difflib
 import json
 import logging
 import os
+import re
 import shutil
 import subprocess
 import sys
+import time
+from pathlib import Path
 from datetime import timedelta
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import entity_pages  # noqa: E402
+import entity_intake
+import kbentity
 import kbconf  # noqa: E402
+import kbusage  # noqa: E402
 
 log = logging.getLogger("package")
 REPO_FILES = {"README.md", "CLAUDE.md", "AGENTS.md"}  # GitHub backend: never knowledge files
@@ -81,7 +89,16 @@ def check_output(out, names, max_len, allow_sources=False):
             for sub in sorted(os.listdir(p)):
                 sp = os.path.join(p, sub)
                 if os.path.isdir(sp):
-                    errors.append(f"{entry}/ must not contain folders: {sub}")
+                    if entry == ent and sub == names.get('entity_records_dir', kbconf.DEFAULT_NAMES['entity_records_dir']):
+                        for record in sorted(Path(sp).rglob('*')):
+                            if record.is_symlink():
+                                errors.append('record symlink refused')
+                            elif record.is_file() and record.suffix == '.json':
+                                files.append((record.relative_to(out).as_posix(), str(record)))
+                            elif record.is_file():
+                                errors.append('non-JSON record refused')
+                    else:
+                        errors.append(f"{entry}/ must not contain folders: {sub}")
                 else:
                     files.append((f"{entry}/{sub}", sp))
         else:
@@ -93,6 +110,15 @@ def check_output(out, names, max_len, allow_sources=False):
         errors.append(f"missing {names['readme']}")
     for r, p in files:
         b = os.path.basename(r)
+        record_prefix = ent + '/' + names.get('entity_records_dir', kbconf.DEFAULT_NAMES['entity_records_dir']) + '/'
+        if r.startswith(record_prefix):
+            try:
+                value = json.loads(Path(p).read_text())
+                if value.get('schema') != 1:
+                    raise ValueError('invalid record schema')
+            except (ValueError, OSError, AttributeError):
+                errors.append('invalid entity JSON record')
+            continue
         if names["old_suffix"] in b or b.startswith(names["snapshot_prefix"]) or \
                 (b.startswith("_") and r != names["consolidation_queue"]):
             errors.append(f"file that must not be delivered: {r}")
@@ -128,10 +154,28 @@ def cmd_preview(a):
     cfg = load_names(a.library)
     names = cfg["names"]
     root = os.path.dirname(cfg["_path"])
+    if a.in_place:
+        try:
+            entity_intake.prepare_output(root, a.out)
+        except (ValueError, KeyError, OSError, TypeError):
+            # Raw files remain in out; do not lose originals on extraction failure.
+            print('Entity integration failed; original output preserved. Repair extraction or queue it for retry.')
+            sys.exit(3)
     files, errors = check_output(a.out, names, a.max_name_len, allow_sources=not a.in_place)
+    getattr(a, "event", {})["files"] = len(files)
     if a.in_place:  # repository files belong to the repository, never to an intake
         errors += [f"repository file must not be delivered: {r}" for r, _ in files
                    if r in REPO_FILES or os.path.basename(r).startswith(".")]
+    record_state = Path(a.out) / names['entities_dir'] / names.get('entity_records_dir', kbconf.DEFAULT_NAMES['entity_records_dir']) / 'state.json'
+    if record_state.exists():
+        try:
+            expected = kbentity.render(root, json.loads(record_state.read_text()))
+            prefix = names['entities_dir'] + '/' + names.get('entity_records_dir', kbconf.DEFAULT_NAMES['entity_records_dir']) + '/'
+            for rel, path in files:
+                if rel.startswith(prefix) and (rel not in expected or Path(path).read_bytes() != expected[rel]):
+                    errors.append('entity record disagrees with authoritative state')
+        except (ValueError, OSError, KeyError, TypeError):
+            errors.append('entity record validation failed')
     for e in errors:
         print(f"Error: {e}")
     if errors:
@@ -162,7 +206,9 @@ def cmd_preview(a):
             continue
         target = os.path.join(root, *r.split("/"))
         item = {"rel": r, "src": os.path.abspath(p) if p else None, "target": target,
-                "src_size": os.path.getsize(p) if p else 0, "exists": os.path.exists(target)}
+                "src_size": os.path.getsize(p) if p else 0, "exists": os.path.exists(target),
+                "src_hash": hashlib.sha256(Path(p).read_bytes()).hexdigest() if p else None,
+                "old_hash": hashlib.sha256(Path(target).read_bytes()).hexdigest() if os.path.isfile(target) else None}
         if item["exists"]:
             st = os.stat(target)
             item.update(old_size=st.st_size, old_mtime=st.st_mtime)
@@ -182,6 +228,17 @@ def cmd_preview(a):
             "base_time": stamp0.strftime("%Y-%m-%d %H:%M:%S"), "items": items,
             "run": os.path.abspath(a.run) if a.run else "", "run_start": run["start"] if run else "",
             "rewritten": sorted(rewritten(names))}
+    if a.in_place:
+        journal = {'schema': 1, 'id': 'package-delivery', 'root': root, 'inputs': {},
+                   'items': [], 'checkpoint': [], 'phase': 'prepared'}
+        for item in items:
+            before = Path(item['target']).read_bytes() if item['exists'] else None
+            after = Path(item['src']).read_bytes()
+            journal['items'].append({'path': item['rel'],
+                'before': base64.b64encode(before).decode() if before is not None else None,
+                'after': base64.b64encode(after).decode()})
+        plan['transaction'] = os.path.abspath(a.plan) + '.transaction.json'
+        kbentity.private_write(plan['transaction'], kbentity.encoded(journal))
     with open(a.plan, "w", encoding="utf-8", newline="\n") as f:
         json.dump(plan, f, ensure_ascii=False, indent=1)
     new = [i for i in items if not i["exists"]]
@@ -208,7 +265,7 @@ def cmd_preview(a):
     if a.confirmed:  # a batch or fast run confirmed at its start: deliver now, in the same call
         print(f"Plan written to {a.plan}. Confirmed at the start of the run: delivering.")
         print()
-        finish(a.plan, a.commit, a.class_a_reviewed)
+        finish(a.plan, a.commit, a.class_a_reviewed, getattr(a, "event", {}))
         return
     print(f"Plan written to {a.plan}. Nothing has changed yet.")
 
@@ -226,8 +283,19 @@ def with_related_lists(root, cfg, files, work):
     return out + sorted(done.items())
 
 
+LINE_DELTA_MAX_BYTES = 2_000_000  # above this size (old or new file) the preview skips the line count
+
+
 def line_delta(old, new):
-    """The " (+a -b lines)" between the current file and its new version, for an in-place preview."""
+    """The " (+a -b lines)" between the current file and its new version, for an in-place preview.
+
+    A line-by-line comparison of very large files takes too long, so when either file is larger than
+    LINE_DELTA_MAX_BYTES the count is skipped."""
+    try:
+        if max(os.path.getsize(old), os.path.getsize(new)) > LINE_DELTA_MAX_BYTES:
+            return " (large file, line count skipped)"
+    except OSError:
+        pass
     try:
         with open(old, encoding="utf-8", errors="replace") as f:
             a = f.read().split("\n")
@@ -297,13 +365,29 @@ def rewritten(names):
     return {names["index"], names["consolidation_queue"]}
 
 
+def plan_root(plan_path):
+    """Library root recorded in a delivery plan; None when the plan cannot be read."""
+    try:
+        with open(plan_path, encoding="utf-8") as f:
+            return json.load(f).get("root")
+    except (OSError, ValueError, AttributeError):
+        return None
+
+
 def cmd_deliver(a):
-    finish(a.plan, a.commit, a.class_a_reviewed)
+    finish(a.plan, a.commit, a.class_a_reviewed, getattr(a, "event", {}))
 
 
-def finish(plan_path, title, class_a_reviewed):
-    """Deliver the plan; with a title (GitHub backend), commit and push exactly what was written."""
+def finish(plan_path, title, class_a_reviewed, event=None):
+    """Deliver the plan; with a title (GitHub backend), commit and push exactly what was written.
+
+    event, when given, receives files, ok, failed and the stage times write_ms and push_ms.
+    """
+    event = {} if event is None else event
+    started = time.perf_counter()
     fail, log_path, written, plan = deliver(plan_path)
+    event.update(files=len(written) + fail, ok=len(written), failed=fail,
+                 stages={"write_ms": int((time.perf_counter() - started) * 1000)})
     if fail:
         if title:
             print("Not committed: the delivery had failures; fix them and deliver again.")
@@ -317,12 +401,16 @@ def finish(plan_path, title, class_a_reviewed):
     with open(paths, "w", encoding="utf-8", newline="\n") as f:
         f.write("\n".join(written) + "\n")
     cmd = [sys.executable, os.path.join(os.path.dirname(os.path.abspath(__file__)), "kbgit.py"), "commit",
-           plan["root"], "--title", title, "--paths-file", paths, "--log", log_path]
+           plan["root"], "--title", title, "--paths-file", paths]
     cmd += ["--class-a-reviewed"] if class_a_reviewed else []
     print()
+    pushed = time.perf_counter()
     p = subprocess.run(cmd, stdout=subprocess.PIPE, text=True, encoding="utf-8", errors="replace")
+    event["stages"]["push_ms"] = int((time.perf_counter() - pushed) * 1000)
     print(p.stdout.rstrip("\n"))
     if p.returncode:
+        kind = re.search(r"^push failure kind: (\w+)$", p.stdout or "", re.M)
+        event["push_failure"] = kind.group(1) if kind else f"exit {p.returncode}"
         print("Delivered into the checkout, but not pushed (see above): the delivery is not complete yet.")
         sys.exit(p.returncode)
 
@@ -338,9 +426,28 @@ def deliver(plan_path):
     arch = plan["archive_dir"]
     os.makedirs(arch, exist_ok=True)
     lines = ["=== Delivery ===", f"Library: {plan['library']}", f"Time: {plan['base_time']}", ""]
+    # Compare every input and target before writing any part of the delivery.
+    for item in plan['items']:
+        target = Path(item['target'])
+        current = hashlib.sha256(target.read_bytes()).hexdigest() if target.is_file() else None
+        if not plan.get('transaction') and 'old_hash' in item and current != item['old_hash']:
+            print('delivery target changed after preview; nothing written')
+            return 1, '', [], plan
+        if item['src'] and item.get('src_hash') and hashlib.sha256(Path(item['src']).read_bytes()).hexdigest() != item['src_hash']:
+            print('delivery source changed after preview; nothing written')
+            return 1, '', [], plan
     ok = fail = 0
     archived, written = [], []
-    for i in plan["items"]:
+    if plan.get('transaction'):
+        try:
+            kbentity.execute(plan['transaction'])
+            written = [i['rel'] for i in plan['items']]
+            ok = len(written)
+            lines.append(f'  applied | {ok} files with recoverable checkpoints')
+        except (OSError, ValueError):
+            print('delivery target changed after preview or checkpoint failed; original inputs retained')
+            return 1, '', [], plan
+    for i in ([] if plan.get('transaction') else plan["items"]):
         target, rel = i["target"], i["rel"]
         try:
             if i["src"] and (not os.path.isfile(i["src"]) or os.path.getsize(i["src"]) != i["src_size"]):
@@ -423,10 +530,19 @@ def main():
     p = sub.add_parser("deliver"); p.add_argument("--plan", required=True)
     p.add_argument("--commit", metavar="TITLE", help="GitHub backend: commit and push what was written")
     p.add_argument("--class-a-reviewed", action="store_true", help="passed on to kbgit.py commit")
+    kbusage.add_args(ap)
+    kbusage.add_sub_args(sub)
     a = ap.parse_args()
     kbconf.setup_logging(a.log_level)
     log.info("subcommand: %s", a.cmd)
-    {"preview": cmd_preview, "deliver": cmd_deliver}[a.cmd](a)
+    cmd = {"preview": cmd_preview, "deliver": cmd_deliver}[a.cmd]
+
+    def dispatch(event):
+        a.event = event
+        return cmd(a)
+    # a delivery names no library: the plan file records its root
+    root = kbusage.library_root(getattr(a, "library", None), plan_root(a.plan) if a.cmd == "deliver" else None)
+    kbusage.run_logged(root, "package.py", dispatch, session=a.session, subcommand=a.cmd)
 
 
 if __name__ == "__main__":

@@ -2,9 +2,35 @@
 
 Releases follow the "Version:" line of the three SKILL.md files; merging a version change to main publishes v<version> (.github/workflows/release.yml).
 
-## Unreleased
+## 3.21.0
 
-- The READMEs end with a Feedback section giving the maintainer's feedback address. The sensitive-data scanner allows that one full address (PUBLIC_ADDRESSES) and still reports every other e-mail address. walkwithedi/edi-lab#206. The version (the SKILL.md "Version:" lines) comes from the upstream export and is unchanged, so this ships with the next release.
+Queries are tiered with output budgets and a session freshness check, entities are stored as structured, time-bound records, and person facts can be added from non-mail sources after confirmation.
+
+Querying
+- `kbquery.py` is the query entrypoint: it checks freshness once per conversation (`--session`), optionally reads entities, and searches in tiers (`--mode L1` to `L4`) with soft file and character budgets; truncated output lists what was left out and how to read it.
+- On a branch with no commits of its own and a clean working tree (a cloud session branch), `kbquery.py` switches to the default branch before reading. A branch with its own commits or a dirty tree is left as it is, and the answer says the library may not be current.
+- `_kb.json` `query.secondary` lists file-name prefixes of bulky secondary sources (for example exported chat logs). Their files are still searched but listed after every other source file; `--include-secondary` turns this off for questions about who said what or when.
+- An optional, rebuildable full-text index outside the repository narrows candidate files; a missing or broken index falls back to direct file search. Short wordings skip the index.
+- Read-only connectors and local queries share one evidence policy and a four-state coverage check; empty search results never prove absence.
+- A partial answer about a confirmed person ends with one offer to fill in that person's record.
+
+Entities
+- Entities have library-namespaced IDs; facts and relations carry validity intervals, exact source locators and version-bound supports. Per-entity views and a catalog are rebuilt from the authoritative state; `kbentity.py` integrates, applies, rolls back, reconciles, merges and checks them with hash guards and checkpoints.
+- Identities (new people, candidates, identity decisions) come from mail sources only, where names come with addresses that can be checked. `entity_email.py` pairs names with addresses; `kbentity.py retire-non-email` drops review tasks of non-mail sources.
+- New kb-ingest mode "Person fill-in" ("fill in person", "complete person record"): facts and relations about people whose identity is already confirmed (role, team, reporting line, responsibilities) can come from any source kind. Each item is shown with its source and written only after the user confirms it in that conversation; integrate refuses a non-mail batch without `user_confirmed: true`, with candidates or identity decisions, or naming an unconfirmed entity.
+- Entity candidate tasks continue when the ordinary consolidation queue is empty; a source task is cleared only after a full semantic review of that source version.
+
+Delivery and sync
+- `kbgit.py commit` fetches the default branch and rebases onto it instead of `git pull --rebase`. A push rejected because another session pushed first is retried up to 6 times with a short random wait; a final failure prints `push failure kind: rejected|network|other`.
+- `package.py preview` skips line counts for files over 2 MB.
+- `index_tool.py write` also updates an entry count written as "Current entries:".
+- The entity records folder name defaults to the configured name (`entity_records_dir`) in every script.
+
+Usage log
+- With `_kb.json` `usage_log.enabled` true, the scripts and the assistant record runs, answers, feedback and tasks, and push them to an orphan branch of the library repository (`usage_log.branch`, default `kb-usage-log`) without touching the working tree or the default branch. Sessions are stored as hashes; recording errors never change a script's result.
+
+Repository
+- - The READMEs end with a Feedback section giving the maintainer's feedback address. The sensitive-data scanner allows that one full address (PUBLIC_ADDRESSES) and still reports every other e-mail address. walkwithedi/edi-lab#206.
 
 ## 3.8.0
 

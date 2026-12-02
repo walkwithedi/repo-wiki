@@ -1,6 +1,6 @@
 # Backend: GitHub repository
 
-The library is a GitHub repository; backend.root in the registry is "<owner>/<repo>". The skills work on its checkout in Claude Code or Codex, with file access, Python and git. A connector alone is not this execution environment: stop if the checkout is unavailable. A mobile client uses the attached cloud executor, not a checkout on the phone.
+The library is a GitHub repository; backend.root in the registry is "<owner>/<repo>". The skills work on its checkout in Claude Code or Codex, with file access, Python and git. For read-only queries without a checkout use backend-connector.md. The checkout operations below apply only to the local backend. A mobile client uses the attached cloud executor, not a checkout on the phone.
 
 Git authentication and network access must be configured for the executor. Being able to read through a connector or clone a repository does not prove push permission. Never print credentials or put them in tracked files. Sync and delivery report actual Git failures; keep the main-branch workflow, never silently substitute a pull request. A branch used by another worktree cannot be switched into: report the blocker, never detach or reset another checkout.
 
@@ -15,7 +15,7 @@ Git authentication and network access must be configured for the executor. Being
    kb-query never stops here: when the remote cannot be reached, the branch has diverged or cannot be switched, it answers from the local copy and adds once that the library may not be current. kb-ingest and kb-note stop on exit 3 or 4 and report the lines; never reset, stash or force anything (the one exception is drop-local under "Commit and push"). Without Python: git switch to the default branch when the current one holds no commits of its own, then git pull --ff-only, with the same rules.
 4. Work on the default branch: sync switches to it and kbgit.py commit refuses any other branch. Never create branches, open pull requests or rewrite history for library changes.
 5. A fresh or resumed cloud checkout uses the same sync. Do not assume a new container or a current checkout. When it cannot fast-forward, drop-local needs the user's confirmation (under "Commit and push"). Never clone by hand as a workaround for a missing library.
-6. Everything happens in the checkout: read, search and compare files there with scripts and local tools. Never fetch library files through a GitHub connector or API.
+6. Everything happens in the checkout: read, search and compare files there with scripts and local tools. Do not mix connector evidence with an unknown local revision; select one query backend and record its freshness.
 
 ## Operations
 
@@ -86,3 +86,26 @@ Earlier versions live in git history, not in an archive folder. Use them only af
 - git show <hash>:<path> prints one version; git log -S "<words>" --format="%h %ad %s" --date=short -- <file> finds when a wording appeared or vanished.
 
 Name every such basis as a superseded version with its commit date and short hash, for example "basis: 00_Status-Card.md as of 2026-05-01 (a1b2c3d), superseded". The current file is always the current state.
+
+## Query synchronization safety
+
+For queries, sync --read-only retains non-default branches and never updates a dirty
+working tree, including untracked files. A successful fetch verifies the remote only;
+it does not prove the local copy is current. Remember the verified state once per
+conversation and repository; latest requests invalidate it. Recheck after HEAD,
+working-tree, configuration or permission changes. Fetch failure permits local reads
+with an explicit freshness limit. No reset or push for queries, and no branch switch that could lose work;
+the one exception is the usage log below.
+
+kbfind optionally maintains a private rebuildable index outside the repository under
+XDG_CACHE_HOME/kb-tools (default user cache). Content hashes detect uncommitted and
+same-mtime changes. Missing SQLite FTS support or cache write permission falls back
+to direct file search. The cache is enabled by default; KB_INDEX=0 selects direct scanning. Filesystem versions combine inode, size, mtime and ctime; latest requests set KB_INDEX_VERIFY=1 to hash every file. Use that setting on filesystems without reliable change metadata. Cache files contain private
+source text: keep them on the same trusted machine and remove them when revoking
+local access. They do not provide field-level access control.
+
+Queries should use kbquery.py with an opaque per-conversation --session instead of separately running sync and ask. Its session record contains only freshness metadata, never source bodies or query text. It switches a clean checkout from a branch without commits of its own (a cloud session branch) to the default branch, like kbgit sync; it never switches a branch that holds its own commits and never updates a dirty checkout.
+
+## Usage log
+
+With usage_log.enabled true in _kb.json (references/config.md), scripts/kbusage.py keeps run and answer records, including questions and search wordings, in a spool under XDG_CACHE_HOME/kb-tools and appends them to usage/YYYY-MM/<session hash>.jsonl on the log branch (usage_log.branch) of the library's origin. It builds that commit with git plumbing and a temporary index, so the working tree, HEAD and the default branch stay untouched; a rejected push is rebuilt on the fetched branch, at most 3 times, never forced, and lines already on the branch are not appended again. note --flush waits at most 3 seconds and otherwise leaves the push to a background process. Each spool has its own run ID, so records from different machines or containers stay apart. Without fcntl (Windows) nothing is recorded. This is the only branch written besides the default branch. Failures are logged as warnings and never change a script's result.

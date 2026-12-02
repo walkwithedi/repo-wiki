@@ -273,6 +273,12 @@ class IndexTest(Tmp):
         self.assertIn("文件名 ｜ 原始文件名 ｜ 原文哈希", text)
         self.assertIn("02_体检_报告_乙.md ｜ 乙.pdf ｜ ", text)
 
+    def test_count_field_with_prefix(self):
+        idx = self.p("zh2.md")
+        write(idx, "当前条目数：9 条\n最后更新：2026-01-01\n文件名 ｜ 原始文件名\n02_体检_报告_甲.md ｜ 甲.pdf\n")
+        run("index_tool.py", "write", idx, "--out", idx, "--date", "2026-10-10")
+        self.assertIn("当前条目数：1 条", read(idx))
+
     def test_refuses_library_index(self):
         lib = self.p("lib")
         write(os.path.join(lib, "_kb.json"), "{}")
@@ -474,6 +480,38 @@ class PackageTest(Tmp):
         self.assertEqual(p.returncode, 3)
         self.assertIn("target changed after preview", p.stdout)
         self.assertEqual(read(os.path.join(self.lib, "02_Health_Report_A.md")), "edited meanwhile, longer\n")
+
+
+class LineDeltaTest(Tmp):
+    def setUp(self):
+        super().setUp()
+        import package
+        self.pkg = package
+        self.old, self.new = self.p("old.md"), self.p("new.md")
+        write(self.old, "a\nb\nc\n")
+        write(self.new, "a\nB\nc\nd\n")
+
+    def test_small_file_counts_lines(self):
+        self.assertEqual(self.pkg.line_delta(self.old, self.new), " (+2 -1 lines)")
+        self.assertEqual(self.pkg.line_delta(self.old, self.old), " (unchanged)")
+
+    def test_large_file_skips_count(self):
+        big = self.p("big.json")
+        write(big, "x\n" * (self.pkg.LINE_DELTA_MAX_BYTES // 2 + 1))
+        self.assertGreater(os.path.getsize(big), self.pkg.LINE_DELTA_MAX_BYTES)
+        self.assertEqual(self.pkg.line_delta(big, self.new), " (large file, line count skipped)")
+        self.assertEqual(self.pkg.line_delta(self.old, big), " (large file, line count skipped)")
+
+    def test_threshold_is_adjustable(self):
+        saved = self.pkg.LINE_DELTA_MAX_BYTES
+        try:
+            self.pkg.LINE_DELTA_MAX_BYTES = 5
+            self.assertEqual(self.pkg.line_delta(self.old, self.new), " (large file, line count skipped)")
+        finally:
+            self.pkg.LINE_DELTA_MAX_BYTES = saved
+
+    def test_missing_file_keeps_old_behaviour(self):
+        self.assertEqual(self.pkg.line_delta(self.p("missing.md"), self.new), "")
 
 
 class BatchPlanTest(Tmp):
