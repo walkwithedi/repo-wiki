@@ -36,14 +36,20 @@ Read-only. Names come from the library's _kb.json (defaults when it has none). O
 stdout: the result. stderr: log. Exit code: 0 (also when nothing matched); 2 bad arguments.
 """
 import argparse
+import json
+import time
 import logging
 import os
 import re
 import subprocess
 import sys
+import sqlite3
+
+import kbindex
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import kbconf  # noqa: E402
+import kbwork  # noqa: E402
 
 log = logging.getLogger("kbfind")
 HEADING_RE = re.compile(r"^(#{1,6})\s+(.+?)\s*#*\s*$")
@@ -64,6 +70,12 @@ def ignored(name, names):
     stem = name[:-3]
     old = names["old_suffix"]
     return bool(old) and old in stem and bool(STAMP_RE.search(stem.split(old)[-1]))
+
+
+def allowed_file(root, path):
+    """Scope checks also apply to the direct-search fallback and linked folders."""
+    return (os.path.isfile(path) and os.path.commonpath([os.path.realpath(root), os.path.realpath(path)])
+            == os.path.realpath(root))
 
 
 def read_lines(path):
@@ -122,6 +134,17 @@ def blocks(lines):
     return out
 
 
+def secondary_prefixes(root):
+    """File-name prefixes the library ranks after other sources (_kb.json query.secondary)."""
+    for path in (root, os.path.dirname(os.path.normpath(root))):
+        if os.path.isfile(os.path.join(path, kbconf.KB_JSON)):
+            try:
+                return tuple(kbconf.load_library(path).get("query", {}).get("secondary", []) or ())
+            except (OSError, ValueError, kbconf.ConfigError) as e:
+                log.warning("cannot read %s: %s; no secondary sources", kbconf.KB_JSON, e)
+    return ()
+
+
 def library_names(root):
     """The library's names; root may be the library or one of its folders."""
     for path in (root, os.path.dirname(os.path.normpath(root))):
@@ -147,7 +170,7 @@ def find(root, keywords, part="", folder="", need_all=False, max_blocks=30, max_
     where = os.path.join(root, folder) if folder else root
     keys = [k.casefold() for k in keywords if k.strip()]
     files = sorted(f for f in os.listdir(where)
-                   if os.path.isfile(os.path.join(where, f)) and not ignored(f, names)
+                   if allowed_file(root, os.path.join(where, f)) and not ignored(f, names)
                    and (not part or part.casefold() in f.casefold()))
     found = []
     for f in files:
@@ -185,7 +208,9 @@ def find(root, keywords, part="", folder="", need_all=False, max_blocks=30, max_
             used += len(text)
             printed += 1
     if left_files:
-        out.append(f"\nnot shown (cap reached): {', '.join(left_files)}")
+        locations = ', '.join(left_files[:8])[:700]
+        out.append(f"\nnot shown (cap reached): {locations}; omitted files: {len(left_files)}"
+                   "\nEvidence incomplete: narrow the query or read the listed full line ranges.")
     if not found:
         out.append("no match")
     return "\n".join(out) + "\n"
@@ -212,7 +237,7 @@ def wording_re(words):
 
 def summary_files(root, names):
     """{key: file name} of the summary files found in the root: the configured name, else a name with its key."""
-    files = [f for f in os.listdir(root) if f.endswith(".md") and os.path.isfile(os.path.join(root, f))]
+    files = [f for f in os.listdir(root) if f.endswith(".md") and allowed_file(root, os.path.join(root, f))]
     out = {}
     for key in SUMMARY_ORDER:
         if names[key] in files:
@@ -300,36 +325,82 @@ class Out:
 
     def __init__(self, budget):
         self.parts, self.used, self.budget, self.left = [], 0, budget, []
+        self.metadata_omitted = 0
 
     def add(self, text, what=None):
-        if self.used + len(text) > self.budget and what:
+        # Evidence is never silently clipped. Metadata is bounded too; long queues
+        # must not consume the context reserved for actual evidence.
+        room = max(0, self.budget - self.used - 1)
+        if len(text) > room and what:
             self.left.append(what)
             return False
-        self.parts.append(text)
-        self.used += len(text) + 1
+        if what is None and len(text) > min(room, 768):
+            self.metadata_omitted += 1
+            text = text[:max(0, min(room, 768) - 30)] + ' ... (metadata shortened)'
+            text = text[:room]
+        if text:
+            self.parts.append(text)
+            self.used += len(text) + 1
         return True
 
 
-def ask(root, groups, need_all=False, entities=False, max_files=5, per_file=4, per_summary=8, budget=12000):
+def ask(root, groups, need_all=False, entities=False, max_files=5, per_file=4, per_summary=8, budget=12000, mode="L2", diagnostic=False, manifest=None, stats=None, include_secondary=False):
+    """Search the library and return the evidence text.
+
+    When stats is a dict it is filled with counters about the search (for usage logging);
+    the returned text does not depend on it.
+    """
+    started = time.monotonic()
+    read_paths = set()
     names = library_names(root)
     summ = summary_files(root, names)
     spec_text = "\n".join(read_lines(os.path.join(root, summ["spec"]))) if "spec" in summ else ""
+    if "spec" in summ:
+        read_paths.add(summ["spec"])
     expanded = expand(groups, spec_text)
     rxs = [wording_re(w) for w, _ in expanded]
     keep = (lambda got: len(got) == len(rxs)) if need_all else (lambda got: bool(got))
     out = Out(budget)
+    summary_hits, searched, found, secondary_hits = {}, 0, [], 0
+    index_state, notes_hits, entity_hits = "skipped", 0, 0
     out.add(f"library: {root}")
     for k, (words, notes) in enumerate(expanded, 1):
         out.add(f"keyword {k}: {' | '.join(words)}" + (f"  [added: {'; '.join(notes)}]" if notes else ""))
     out.add(f"match: {'every keyword in one block' if need_all else 'any keyword'}")
+
+    def finish():
+        if out.left or out.metadata_omitted:
+            # Bounded control footer is separate from the expandable evidence window.
+            locations = '; '.join(out.left[:8])[:700]
+            footer = ('\nnot shown (output cap): ' + locations +
+                      f'; omitted blocks: {len(out.left)}; shortened metadata: {out.metadata_omitted}' +
+                      '\nEvidence incomplete: expand the budget or read the listed full line ranges.')
+            out.parts.append(footer)
+        if diagnostic:
+            print(json.dumps({"mode": mode, "backend": "local", "script_invocations": 1,
+                              "files_read": len(read_paths), "escalation": "agent-managed",
+                              "omitted_blocks": len(out.left), "elapsed_seconds": round(time.monotonic()-started, 6),
+                              "actual_tokens": None}, sort_keys=True), file=sys.stderr)
+        text = "\n".join(out.parts) + "\n"
+        if stats is not None:
+            stats.update(added_wordings=sum(len(n) for _, n in expanded), summary_hits=summary_hits,
+                         sources_searched=searched, sources_hit=len(found),
+                         sources_shown=min(len(found), max_files), truncated_files=len(found) > max_files,
+                         truncated_chars=bool(out.left), omitted_blocks=len(out.left),
+                         metadata_omitted=out.metadata_omitted, output_chars=len(text), index=index_state,
+                         notes_hits=notes_hits, entity_hits=entity_hits, secondary_hits=secondary_hits,
+                         include_secondary=include_secondary)
+        return text
 
     named = set()  # file names that the status card or index hits mention: read those first
     any_hit = False
     for key in SUMMARY_ORDER:
         if key == "spec" or key not in summ:
             continue
+        read_paths.add(summ[key])
         lines, hits = (line_hits if key == "index" else file_hits)(os.path.join(root, summ[key]), rxs)
         hits = [h for h in hits if keep(h[1])]
+        summary_hits[key] = len(hits)
         cap = 15 if key in ("status_card", "index") else per_summary
         out.add(f"\n== {key}: {summ[key]} | {len(hits)} blocks | {len(lines)} lines")
         for k, (b, _) in enumerate(hits):
@@ -337,7 +408,7 @@ def ask(root, groups, need_all=False, entities=False, max_files=5, per_file=4, p
                 out.add(f"({len(hits) - k} more blocks; read by line number)")
                 break
             text = block_text(lines, b)
-            if not out.add(text, f"{summ[key]} line {b[0]}"):
+            if not out.add(text, f"{summ[key]} lines {b[0]}-{b[1]}"):
                 continue
             if key in ("status_card", "index"):
                 named.update(re.findall(r"[^\s|\[\]()（）]+\.md", text))
@@ -346,11 +417,41 @@ def ask(root, groups, need_all=False, entities=False, max_files=5, per_file=4, p
     if missing:
         out.add("summary files not found: " + ", ".join(names[k] for k in missing))
 
+    if mode == "L1":
+        if manifest:
+            kbwork.private_output(manifest, json.dumps({'schema': 1, 'root': os.path.realpath(root),
+                'scope': 'L1 summaries only', 'coverage_complete': False, 'summaries': summ,
+                'candidates': []}, ensure_ascii=False), root)
+        out.add("L1 summary window only: verify sufficiency; escalate to L2 for sources, conflicts or missing evidence.")
+        return finish()
+
     skip = set(summ.values())
-    files = [f for f in os.listdir(root) if os.path.isfile(os.path.join(root, f)) and not ignored(f, names)
+    files = [f for f in os.listdir(root) if allowed_file(root, os.path.join(root, f)) and not ignored(f, names)
              and f not in skip]
-    found = []
+    searched = len(files)
+    # The optional cache only narrows candidates; original matching and evidence stay authoritative.
+    candidates = None
+    index = None
+    words = [w for forms, _ in expanded for w in forms if w]
+    # A short OR term requires full text scanning in trigram FTS; reading the
+    # database and then source files duplicates work. Direct search preserves recall.
+    use_index = bool(words) and all(len(kbindex.searchfold(w)) >= 3 for w in words)
+    if os.environ.get("KB_INDEX", "1") != "0" and use_index:
+        try:
+            index = kbindex.Index(root)
+            index.refresh([os.path.join(root, f) for f in files])
+            candidates = index.candidates([w for words, _ in expanded for w in words])
+            index_state = "used"
+        except (OSError, ValueError, sqlite3.Error):
+            index_state = "degraded"
+            log.warning("index unavailable; using direct file search")
+        finally:
+            if index:
+                index.close()
     for f in files:
+        if candidates is not None and f not in candidates:
+            continue
+        read_paths.add(f)
         lines, hits = file_hits(os.path.join(root, f), rxs)
         hits = [h for h in hits if keep(h[1])]
         name_got = frozenset(k for k, rx in enumerate(rxs) if rx and rx.search(f[:-3]))
@@ -361,13 +462,27 @@ def ask(root, groups, need_all=False, entities=False, max_files=5, per_file=4, p
             in_name = bool(name_got)
             in_meta = any(b[3] == "front matter" for b, _ in hits)
             found.append((f, lines, hits, in_name, in_meta))
-    # files the summaries name, then a keyword in the file name, then in the front matter, then by the body
-    found.sort(key=lambda x: (x[0] not in named, not x[3], not x[4],
+    # secondary sources last (unless asked for), then files the summaries name, then a keyword in
+    # the file name, then in the front matter, then by the body
+    secondary = () if include_secondary else secondary_prefixes(root)
+    secondary_hits = sum(1 for x in found if secondary and x[0].startswith(secondary))
+    found.sort(key=lambda x: (bool(secondary) and x[0].startswith(secondary), x[0] not in named, not x[3], not x[4],
                               -len({g for _, got in x[2] for g in got}), -len(x[2]), x[0]))
+    if manifest:
+        # Preserve full navigation outside the short conversational window.
+        inventory = {'schema': 1, 'root': os.path.realpath(root), 'scope': 'eligible root source files',
+                     'coverage_complete': False, 'summaries': summ,
+                     'candidates': [{'path': f, 'text_sha256': kbwork.sha('\n'.join(lines)),
+                                     'blocks': [{'start_line': b[0], 'end_line': b[1]} for b, _ in hits]}
+                                    for f, lines, hits, _, _ in found]}
+        kbwork.private_output(manifest, json.dumps(inventory, ensure_ascii=False, indent=2), root)
     log.debug("source files with hits: %d (in the name: %d, in the front matter: %d)",
               len(found), sum(x[3] for x in found), sum(x[4] for x in found))
     out.add(f"\n== source files | {len(files)} searched | {len(found)} with hits"
             + (f" (showing {min(len(found), max_files)})" if found else ""))
+    if secondary_hits:
+        out.add(f"secondary sources ranked last: {secondary_hits} with hits; rerun with --include-secondary "
+                "when the question is about who said what or when, or the other sources do not answer it")
     for f, lines, hits, in_name, in_meta in found[:max_files]:
         tag = (" | named in the status card or index" if f in named else "") + (" | keyword in the file name"
                if in_name else " | keyword in the front matter" if in_meta else "")
@@ -376,7 +491,7 @@ def ask(root, groups, need_all=False, entities=False, max_files=5, per_file=4, p
             if k >= per_file:
                 out.add(f"({len(hits) - k} more blocks in this file)")
                 break
-            out.add(block_text(lines, b), f"{f} line {b[0]}")
+            out.add(block_text(lines, b), f"{f} lines {b[0]}-{b[1]}")
     if len(found) > max_files:
         rest = found[max_files:]
         by_name = [x[0] for x in rest if x[3]]
@@ -395,44 +510,48 @@ def ask(root, groups, need_all=False, entities=False, max_files=5, per_file=4, p
     ent_dir = os.path.join(root, names["entities_dir"])
     if os.path.isdir(ent_dir):
         pages = [f"{names['entities_dir']}/{n}.md" for n, al in ents
-                 if os.path.isfile(os.path.join(ent_dir, f"{n}.md")) and any(rx and any(rx.fullmatch(x) for x in [n] + al) for rx in rxs)]
+                 if allowed_file(root, os.path.join(ent_dir, f"{n}.md")) and any(rx and any(rx.fullmatch(x) for x in [n] + al) for rx in rxs)]
+        entity_hits += len(pages)
         if pages:
             out.add("entity pages for these keywords: " + ", ".join(pages))
         if entities:
             for f in sorted(os.listdir(ent_dir)):
-                if not f.endswith(".md"):
+                if not f.endswith(".md") or not allowed_file(root, os.path.join(ent_dir, f)):
                     continue
+                read_paths.add(names["entities_dir"] + "/" + f)
                 lines, hits = file_hits(os.path.join(ent_dir, f), rxs)
                 hits = [h for h in hits if keep(h[1])]
                 if hits:
+                    entity_hits += 1
                     out.add(f"\n= {names['entities_dir']}/{f} | {len(hits)} blocks")
                     for b, _ in hits[:per_file]:
-                        out.add(block_text(lines, b), f"{f} line {b[0]}")
+                        out.add(block_text(lines, b), f"{f} lines {b[0]}-{b[1]}")
 
     notes_dir = os.path.join(root, names["notes_dir"])
     if not any_hit and os.path.isdir(notes_dir):
         nfound = []
         for f in sorted(os.listdir(notes_dir)):
-            if f.endswith(".md") and os.path.isfile(os.path.join(notes_dir, f)):
+            if f.endswith(".md") and allowed_file(root, os.path.join(notes_dir, f)):
+                read_paths.add(names["notes_dir"] + "/" + f)
                 lines, hits = file_hits(os.path.join(notes_dir, f), rxs)
                 if [h for h in hits if keep(h[1])]:
                     nfound.append((f, lines))
+        notes_hits = len(nfound)
         out.add(f"\n== quick notes (nothing in the library itself) | {len(nfound)} with hits")
         for f, lines in nfound[:max_files]:
             out.add(f"\n= {names['notes_dir']}/{f} (quick note, not yet filed)\n" + "\n".join(lines[:40]),
                     f"{names['notes_dir']}/{f}")
 
     queue = os.path.join(root, names["consolidation_queue"])
-    if os.path.isfile(queue):
+    if allowed_file(root, queue):
+        read_paths.add(names["consolidation_queue"])
         qtext = "\n".join(read_lines(queue))
         waiting = [x[0] for x in found if x[0] in qtext]
         out.add(f"consolidation queue: present; files above still waiting: {', '.join(waiting) or 'none'}")
-    if out.left:
-        out.add(f"\nnot shown (output cap): {len(out.left)} blocks, from " + ", ".join(dict.fromkeys(
-            x.split(' line ')[0] for x in out.left)))
     if not any_hit:
         out.add("\nno match in the library")
-    return "\n".join(out.parts) + "\n"
+    return finish()
+
 
 
 # ---------- history: earlier versions from git ----------
@@ -499,6 +618,24 @@ def toc(path):
     return "\n".join(out) + "\n"
 
 
+
+def read_range(root, name, start, end):
+    """Read complete evidence lines; never silently cut a qualification at a character cap."""
+    path = os.path.realpath(os.path.join(root, name))
+    base = os.path.realpath(root)
+    if os.path.commonpath([base, path]) != base or not os.path.isfile(path):
+        raise ValueError("not a file inside this library")
+    names = library_names(root)
+    relative = os.path.relpath(path, base).replace(os.sep, "/").split("/")
+    if (ignored(os.path.basename(path), names) or
+            (len(relative) > 1 and (len(relative) != 2 or relative[0] not in
+                                   (names["entities_dir"], names["notes_dir"])))):
+        raise ValueError("not a knowledge file in the allowed root/entities/notes scope")
+    if start < 1 or end < start:
+        raise ValueError("invalid line range")
+    lines = read_lines(path)
+    return "\n".join(f"{i}: {lines[i-1]}" for i in range(start, min(end, len(lines))+1)) + "\n"
+
 def main():
     kbconf.utf8_stdio()
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
@@ -520,8 +657,18 @@ def main():
                    help="one keyword with its wordings, separated by | (repeatable)")
     p.add_argument("--all", action="store_true", help="a block must hold a wording of every keyword")
     p.add_argument("--entities", action="store_true", help="also search the entities folder")
-    p.add_argument("--max-files", type=int, default=5)
-    p.add_argument("--max-chars", type=int, default=12000)
+    p.add_argument("--mode", choices=["L1", "L2", "L3", "L4"], default="L2")
+    p.add_argument("--diagnostic", action="store_true")
+    p.add_argument("--manifest", help="private source-locator JSON outside the library")
+    p.add_argument("--max-files", type=int, default=None)
+    p.add_argument("--max-chars", type=int, default=None)
+    p.add_argument("--include-secondary", action="store_true",
+                   help="rank secondary sources (_kb.json query.secondary) like any other file")
+    p = sub.add_parser("read", help="complete evidence lines inside a library")
+    p.add_argument("root")
+    p.add_argument("file")
+    p.add_argument("--start", type=int, required=True)
+    p.add_argument("--end", type=int, required=True)
     p = sub.add_parser("history", help="earlier versions of one file from git")
     p.add_argument("root")
     p.add_argument("file", help="file name relative to the library root")
@@ -535,7 +682,22 @@ def main():
         if not os.path.isdir(a.root):
             print(f"not a library folder: {a.root}", file=sys.stderr)
             return 2
-        sys.stdout.write(ask(a.root, a.q, a.all, a.entities, a.max_files, budget=a.max_chars))
+        defaults = {"L1": (1, 4000), "L2": (5, 12000), "L3": (10, 24000), "L4": (5, 16000)}
+        files, chars = defaults[a.mode]
+        if (a.max_files is not None and a.max_files < 0) or (a.max_chars is not None and a.max_chars < 1):
+            ap.error("file budget must be nonnegative and character budget positive; expand when evidence is incomplete")
+        sys.stdout.write(ask(a.root, a.q, a.all, a.entities,
+                             a.max_files if a.max_files is not None else files,
+                             budget=a.max_chars if a.max_chars is not None else chars,
+                             mode=a.mode, diagnostic=a.diagnostic, manifest=a.manifest,
+                             include_secondary=a.include_secondary))
+        return 0
+    if a.cmd == "read":
+        try:
+            sys.stdout.write(read_range(a.root, a.file, a.start, a.end))
+        except (ValueError, OSError) as e:
+            print(str(e), file=sys.stderr)
+            return 2
         return 0
     if a.cmd == "history":
         try:

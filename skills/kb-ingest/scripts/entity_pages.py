@@ -160,6 +160,8 @@ def changes(root, cfg, overlay=None):
     out = []
     for n in sorted(pages):
         old = read(pages[n])
+        if 'entity_id' in (front_matter(old) or {}):
+            continue  # Stable-ID views are generated from normalized records by kbentity.
         new = render(old, related[n], t)
         if new != old:
             out.append((n, pages[n], new))

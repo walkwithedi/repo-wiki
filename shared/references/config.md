@@ -32,7 +32,7 @@ If none exists, nothing is set up yet. Never guess a repository or path. Offer s
 
 - id: short lowercase name used in replies and file names.
 - scope: one sentence saying what belongs in the library. It is how you decide which library a request or question belongs to.
-- backend.type: github; root is the repository as "<owner>/<repo>", used from a local checkout in a coding agent session; read references/backend-github.md. These skills serve GitHub libraries only: an entry of another type is refused (kbconf.py reports it). One repository holds one library, and its registry lists that one library.
+- backend.type: github; root is the repository as "<owner>/<repo>", used from a local checkout or an authorized read-only connector query; read references/backend-github.md. These skills serve GitHub libraries only: an entry of another type is refused (kbconf.py reports it). One repository holds one library, and its registry lists that one library.
 - preferences.output: markdown (default) or plain. With plain, replies use no Markdown markup at all (no headings, bold, bullets, code blocks or tables); number items as "1." or "(1)" instead. Knowledge files keep their own formats either way.
 - preferences.citations: always (default) or on_request. With always, kb-query names the basis file of every fact. With on_request, replies read as plain statements: no basis files, no library label, and no words about knowledge bases, searching or sources; the basis files are given only when the user asks where something came from (kb-query, "Citations on request").
 - preferences.language: language of replies when a library does not set its own.
@@ -47,7 +47,7 @@ Three files sit in the library root. The two whose names start with an underscor
 | _kb-params.md | process parameters: close-reading list, five trigger classes, readme sections, metadata header, issue categories, extra hard rules |
 | the spec (names.spec, default 00_Spec.md) | Table A partitions and topics, Table B term fixes, Table C open issues, Table D thresholds, Table E entities, Table F value filters |
 
-The spec is the source of every rule about partitions, topics, terms and thresholds. Read it from the library each time; never fill it in from memory or from these instructions.
+The spec is the source of every rule about partitions, topics, terms and thresholds. Read relevant tables from the library for this task; reuse them within a known unchanged revision; never fill it in from memory or from these instructions.
 
 ### _kb.json
 
@@ -81,6 +81,8 @@ The spec is the source of every rule about partitions, topics, terms and thresho
 - intake: how kb-ingest files material. mode: fast (the default, also when the key is missing) files each item at once, searchable as soon as it is written, and leaves key conclusions and the status-card check to consolidation (references/fast.md and references/consolidate.md in kb-ingest); full runs every step for every item before delivery, as before. A request that says "full intake" ("完整入库") uses full for that request. consolidate_files (default 10): files handled in one consolidation round. Many files are filed in batches (references/batches.md in kb-ingest): a batch closes at batch_files files (default 10) or batch_mb megabytes (default 20); material that makes more than one batch is planned first and filed batch by batch. Lower them when one batch takes too long. confirm: ask (default) asks once before a fast intake run starts; command takes an explicit request to file ("intake", "file this", 「入库」「进入知识库」) as that confirmation when the library is clear and the material makes one batch, so the item is written and pushed without a question (references/fast.md in kb-ingest). scheduled_rounds (default 3): consolidation rounds one scheduled run does at most (references/consolidate.md in kb-ingest, "Scheduled run").
 - sources: accepted and ignored; a GitHub library never keeps copies of originals.
 <!-- /kb-ingest-only -->
+- usage_log: {"enabled": true, "branch": "kb-usage-log"} turns on the usage log (off when missing or not true): the scripts and the assistant record runs and answers (each skill's "Usage log" section) and scripts/kbusage.py pushes them to that orphan branch of the library repository, never to the default branch and without touching the checkout.
+- query: {"secondary": ["<file-name prefix>", ...]} (empty when missing): source files whose names start with one of these prefixes (a bulky secondary source such as exported chat logs) are still searched but listed after every other source file, so they do not push the main material out of the window; kb-query passes --include-secondary when the question is about who said what or when, or the other sources do not answer it.
 - names: overrides for any default name below. Leave out the keys you do not change.
 
 ### Names

@@ -24,6 +24,7 @@ import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import kbconf  # noqa: E402
+import kbusage  # noqa: E402
 
 log = logging.getLogger("consolidate")
 PENDING_MARK = "<!-- kb:conclusions-pending -->"
@@ -117,6 +118,7 @@ def cmd_fill(a):
         os.remove(a.out)
         print("refused: the body did not come through unchanged; nothing written")
         return 3
+    getattr(a, "event", {}).update(files=1, ok=1, failed=0)
     print(f"filled: {os.path.basename(a.out)} | head {len(head.rstrip(chr(10)).split(chr(10)))} lines"
           f" | body unchanged, {len(body)} characters")
     return 0
@@ -136,6 +138,7 @@ def cmd_done(a):
     with open(a.queue, "w", encoding="utf-8", newline="\n") as f:
         f.write("\n".join(kept) + "\n")
     print(f"removed {len(drop)} rows; {len(rows(kept))} files still wait")
+    getattr(a, "event", {}).update(files=len(want), ok=len(drop), failed=len(want) - len(found))
     return 0
 
 
@@ -147,9 +150,18 @@ def main():
     p = sub.add_parser("list"); p.add_argument("queue"); p.add_argument("--limit", type=int, default=0)
     p = sub.add_parser("fill"); p.add_argument("topic"); p.add_argument("head"); p.add_argument("out")
     p = sub.add_parser("done"); p.add_argument("queue"); p.add_argument("--name", action="append", required=True)
+    kbusage.add_args(ap)
+    kbusage.add_sub_args(sub)
     a = ap.parse_args()
     kbconf.setup_logging(a.log_level)
-    return {"list": cmd_list, "fill": cmd_fill, "done": cmd_done}[a.cmd](a)
+    cmd = {"list": cmd_list, "fill": cmd_fill, "done": cmd_done}[a.cmd]
+    # the queue and topic files are work-folder copies: only a path inside a library records
+    root = kbusage.library_root(getattr(a, "queue", None), getattr(a, "topic", None))
+
+    def dispatch(event):
+        a.event = event
+        return cmd(a)
+    return kbusage.run_logged(root, "consolidate.py", dispatch, session=a.session, subcommand=a.cmd)
 
 
 if __name__ == "__main__":

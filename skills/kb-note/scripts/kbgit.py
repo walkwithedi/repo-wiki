@@ -24,9 +24,12 @@
          of CLAUDE.md or AGENTS.md that mentions the author or the identity), else --author, else git's
          configured one; the message is the title, a blank line and the run log lines, without
          assistant trailers (Co-Authored-By, session links, "Generated with");
-      4. git pull --rebase, then git push to the default branch, retrying network errors after 2, 4, 8
-         and 16 seconds; a push rejected because another session pushed first pulls and pushes again,
-         up to 3 times. Refuses to commit on any other branch (run sync first).
+      4. git fetch of the default branch into origin/<branch> and git rebase onto it (not git pull,
+         which reads .git/FETCH_HEAD and breaks when another fetch writes it at the same time), then
+         git push to the default branch, retrying network errors after 2, 4, 8 and 16 seconds; a push
+         rejected because another session pushed first fetches, rebases and pushes again, up to 6 tries
+         with a short random wait in between; when it still fails it prints
+         "push failure kind: rejected|network|other". Refuses to commit on any other branch (run sync first).
       Prints the short hash. A rebase conflict is aborted and exits 3 with the conflicting files; the
       commit stays local (see drop-local).
   drop-local ROOT [--yes]
@@ -41,6 +44,7 @@ Exit codes: 0 ok; 2 bad arguments, not a git checkout; 3 refused or a conflict; 
 import argparse
 import logging
 import os
+import random
 import re
 import subprocess
 import sys
@@ -56,7 +60,7 @@ IDENTITY_LINE = re.compile(r"author|identity|作者|身份", re.I)
 IDENTITY = re.compile(r"([^<>:：;；,，`*|]+?)\s*<([^<>\s@]+@[^<>\s]+)>")
 TRAILER = re.compile(r"^\s*(co-authored-by:|claude-session:|.*generated with \[?claude)", re.I)
 REJECTED = re.compile(r"\[rejected\]|non-fast-forward|fetch first|failed to push some refs", re.I)
-PUSH_TRIES = 3
+PUSH_TRIES = 6  # parallel sessions delivering into one library reject each other's pushes
 DEEPEN_STEP = 500
 DEEPEN_TRIES = 10
 NETWORK = re.compile(r"could not resolve|unable to access|connection|timed out|early eof|rpc failed|"
@@ -216,6 +220,14 @@ def cmd_sync(a):
         msg = (p.stderr or p.stdout).strip().splitlines()
         print(f"fetch failed ({msg[-1] if msg else 'no message'}); the local copy at {short(root)} may not be current")
         return 0 if a.read_only else 4
+    if a.read_only:
+        dirty = git(root, "status", "--porcelain", "--untracked-files=all").stdout.strip()
+        if dirty:
+            print("remote checked; local working tree has uncommitted changes: no update; using local files")
+            return 0
+        if cur != br:
+            print("remote checked; non-default branch retained: local freshness not verified")
+            return 0
     if cur != br:
         ok, msg = switch_to(root, cur, br)
         if not ok:
@@ -412,7 +424,13 @@ def cmd_commit(a):
         print("not pushed: the checkout has no remote")
         return 5
     for attempt in range(1, PUSH_TRIES + 1):
-        p = with_retry(root, "pull", "--rebase", "origin", br)
+        # fetch into origin/<br> and rebase onto that ref, not git pull: pull reads .git/FETCH_HEAD, which
+        # a concurrent fetch (the background usage-log flush) can overwrite between pull's fetch and its
+        # rebase, giving "Cannot rebase onto multiple branches" or a rebase onto the wrong branch
+        p = with_retry(root, "fetch", "--no-tags", "origin", f"+refs/heads/{br}:refs/remotes/origin/{br}")
+        if not p.returncode:
+            log.debug("rebase onto refs/remotes/origin/%s", br)
+            p = git(root, "rebase", "-q", f"refs/remotes/origin/{br}", check=False)
         if p.returncode:
             conflicts = git(root, "diff", "--name-only", "--diff-filter=U", check=False).stdout.split()
             git_dir = git(root, "rev-parse", "--absolute-git-dir").stdout.strip()
@@ -433,9 +451,14 @@ def cmd_commit(a):
         msg = (p.stderr or p.stdout).strip()
         if not REJECTED.search(msg) or attempt == PUSH_TRIES:
             break
-        log.warning("push rejected, another session pushed first; pulling again (try %d of %d)", attempt + 1, PUSH_TRIES)
+        wait = random.uniform(0, max(delays()[:1] or [0]) * attempt)
+        log.warning("push rejected, another session pushed first; pulling again in %.1fs (try %d of %d)",
+                    wait, attempt + 1, PUSH_TRIES)
+        time.sleep(wait)
     msg_ = (p.stderr or p.stdout).strip().splitlines()
+    kind = "rejected" if REJECTED.search(msg) else "network" if NETWORK.search(msg) else "other"
     print(f"not pushed: {msg_[-1] if msg_ else 'git push failed'}; the commit {head} is local only")
+    print(f"push failure kind: {kind}")
     return 5
 
 

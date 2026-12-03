@@ -51,6 +51,7 @@ DEFAULT_NAMES = {
     "glossary": "01_Glossary-Issues.md",
     "archive_dir": "Archive",
     "entities_dir": "Entities",
+    "entity_records_dir": "records",
     "sources_dir": "Sources",
     "notes_dir": "Quick-Notes",
     "notes_done_dir": "Filed",
@@ -95,6 +96,9 @@ INTAKE_DEFAULTS = {"mode": "fast", "confirm": "ask", "batch_files": 10, "batch_m
 # filed original into names.sources_dir under its topic file's name; one larger than max_mb
 # megabytes is not copied.
 SOURCES_DEFAULTS = {"keep": False, "max_mb": 50}
+# Query ranking: files whose names start with one of these prefixes (a bulky secondary source such
+# as exported chat logs) are still searched but listed after every other file, unless asked for.
+QUERY_DEFAULTS = {"secondary": []}
 
 DEFAULTS = {
     "schema": SCHEMA,
@@ -109,9 +113,10 @@ DEFAULTS = {
     "convert": CONVERT_DEFAULTS,
     "intake": INTAKE_DEFAULTS,
     "sources": SOURCES_DEFAULTS,
+    "query": QUERY_DEFAULTS,
     "names": {},
 }
-KNOWN_KEYS = set(DEFAULTS) | {"backend", "inbox", "notes"}
+KNOWN_KEYS = set(DEFAULTS) | {"backend", "inbox", "notes", "usage_log"}
 
 
 def utf8_stdio():
@@ -291,6 +296,7 @@ def validate(raw):
     problems += check_convert(raw.get("convert", {}))
     problems += check_intake(raw.get("intake", {}))
     problems += check_sources(raw.get("sources", {}))
+    problems += check_query(raw.get("query", {}))
     part = raw.get("partitions", {})
     mx, ts = part.get("max", 9), part.get("topic_start", 2)
     if not (isinstance(mx, int) and isinstance(ts, int) and 0 < ts <= mx <= 99):
@@ -299,11 +305,52 @@ def validate(raw):
     if fb and not (re.fullmatch(r"\d{2}", str(fb)) and ts <= int(fb) <= mx):
         problems.append("partitions.fallback must be a two-digit topic partition inside the range")
     problems += check_timezone(raw.get("timezone", "UTC"))
+    problems += check_usage_log(raw.get("usage_log"))
     names = raw.get("names", {})
     for k in names:
         if not (k in DEFAULT_NAMES or (k.endswith("_key") and k[:-4] in SUMMARY_KEYS)):
             problems.append(f"unknown names key {k!r}")
     return problems
+
+
+def check_query(cfg):
+    """query is optional: {"secondary": ["<file-name prefix>", ...]}."""
+    if not isinstance(cfg, dict):
+        return ["query must be an object such as {\"secondary\": []}"]
+    problems = []
+    sec = cfg.get("secondary", [])
+    if not (isinstance(sec, list) and all(isinstance(x, str) and x.strip() for x in sec)):
+        problems.append("query.secondary must be a list of non-empty file-name prefixes")
+    for k in cfg:
+        if k != "secondary":
+            problems.append(f"unknown query key {k!r}")
+    return problems
+
+
+def check_usage_log(cfg):
+    """usage_log is optional: {"enabled": bool, "branch": git branch name}."""
+    if cfg is None:
+        return []
+    if not isinstance(cfg, dict):
+        return ["usage_log must be an object"]
+    problems = []
+    if "enabled" in cfg and not isinstance(cfg["enabled"], bool):
+        problems.append("usage_log.enabled must be true or false")
+    if "branch" in cfg and not valid_branch(cfg["branch"]):
+        problems.append("usage_log.branch must be a valid git branch name without whitespace")
+    for k in cfg:
+        if k not in ("enabled", "branch"):
+            problems.append(f"unknown usage_log key {k!r}")
+    return problems
+
+
+def valid_branch(name):
+    """Subset of git check-ref-format rules, enough to reject unusable names."""
+    if not isinstance(name, str) or not name or name.startswith(("-", "/", ".")) or name.endswith(("/", ".")):
+        return False
+    if re.search(r"[\x00-\x20\x7f~^:?*\[\\]|\.\.|//|@\{|/\.|\.lock(/|$)", name) or name == "@":
+        return False
+    return True
 
 
 def check_convert(conv):

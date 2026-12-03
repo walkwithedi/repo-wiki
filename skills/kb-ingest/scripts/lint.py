@@ -43,6 +43,7 @@ from datetime import date, datetime
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import entity_pages  # noqa: E402
 import kbconf  # noqa: E402
+import kbusage  # noqa: E402
 
 log = logging.getLogger("lint")
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -459,8 +460,14 @@ def main():
     ap.add_argument("--max-sources", type=int, default=20, help="basis files copied for check 13")
     ap.add_argument("--list", type=int, default=20, help="lines listed per check")
     kbconf.add_log_args(ap)
+    kbusage.add_args(ap)
     a = ap.parse_args()
     kbconf.setup_logging(a.log_level)
+    return kbusage.run_logged(kbusage.library_root(a.root), "lint.py", lambda event: lint_main(a),
+                              session=a.session)
+
+
+def lint_main(a):
     try:
         lib = Library(os.path.abspath(a.root))
     except kbconf.ConfigError as e:

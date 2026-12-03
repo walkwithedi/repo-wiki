@@ -1,11 +1,18 @@
 ---
 name: kb-ingest
-description: Files Office, PDF, mail, pictures and text into an evergreen Markdown library in a GitHub repository. Intake ("file these", "add to the knowledge base", "intake", "continue intake", "finish intake", or uploads): files each item by the library spec, searchable at once; removes duplicates, spots new versions, large folders in batches. Consolidation ("consolidate", or "scheduled consolidation" from a scheduled task): adds key conclusions, updates the status card after review. Archive ("archive old versions", "clean up duplicates"): moves old copies after a preview. Health check ("check the knowledge base", "health check"): reports only. Init ("get started with the knowledge base", "first time", "set up a knowledge base", "new library", "init"). Quick-note filing ("file my quick notes", "notes are filed"). Use it for any filing or setup even without these words. Not for questions (kb-query) or saving one note (kb-note).
+description: Files Office, PDF, mail, pictures and text into an evergreen Markdown library in a GitHub repository. Intake ("file these", "add to the knowledge base", "intake", "continue intake", "finish intake", or uploads): files each item by the library spec, searchable at once; removes duplicates, spots new versions, large folders in batches. Consolidation ("consolidate", or "scheduled consolidation" from a scheduled task): adds key conclusions, updates the status card after review. Archive ("archive old versions", "clean up duplicates"): moves old copies after a preview. Health check ("check the knowledge base", "health check"): reports only. Init ("get started with the knowledge base", "first time", "set up a knowledge base", "new library", "init"). Quick-note filing ("file my quick notes", "notes are filed"). Person fill-in ("fill in person", "complete person record"): confirmed facts on known people. Use it for any filing or setup even without these words. Not for questions (kb-query) or saving one note (kb-note).
 ---
 
 # Knowledge base intake, archive, health check and init
 
-Version: 3.8.0
+Version: 3.21.0
+
+Read references/knowledge-workflow.md for task planning, evidence inventory, analysis,
+source appendices and derived-answer lineage. It extends source-grounded analysis
+and overrides ordinary citation-display defaults for explicitly requested sourced
+deliverables. Access, sensitivity, domain restrictions and original-source preservation
+remain binding.
+
 
 ## Modes
 
@@ -15,12 +22,15 @@ Version: 3.8.0
 - Health check: after step 0, read references/lint.md. Report only, change nothing.
 - Quick-note filing: read references/notes.md and follow its two rounds; its intake part still uses step 0 and the intake mode of the library.
 - Batch mode: intake of files or folders on disk that make more than one batch, or "continue intake" / "finish intake". After step 0 and Check 1, read references/batches.md: it plans the batches, runs steps 1 to 4 and delivery per batch (per item in fast mode), and keeps step 5 and topic expansion's spec rewrite for one final step (consolidation in fast mode).
+- Person fill-in: "fill in person", 「补全人物信息」「完善人物卡」, or the offer kb-query makes after a partial answer about a person. After step 0, read references/entity-integration.md, section "Person fill-in": facts about people whose identity is confirmed, from any source kind, written only after the user confirms each item.
 - Init and getting started: read references/init.md and follow it (getting started looks at the environment first; it sets up new libraries only).
 - One request asking for intake and archive: do the intake; there is nothing to archive afterwards (references/archive.md).
 
 This skill holds the process. The rules live in each library's own spec. Partitions, topics, terms and thresholds are always read from the spec; never write them from memory or from this file. Differences between libraries live only in _kb.json and _kb-params.md.
 
-Before the first step, read references/config.md and references/environment.md once.
+For entity extraction and every delivery, read references/entity-integration.md and apply its automatic candidate/task and source-version protocol. It overrides the old person registration threshold. Identity extraction covers mail sources only (scripts/entity_email.py); other files add facts only through Person fill-in.
+
+Before the first step, read references/config.md and references/environment.md once. Apply shared capability selection before proceeding: read-only connectors cannot deliver, consolidate or schedule; report missing write capabilities and never claim completion.
 
 ## Step 0: choose the library (always first)
 
@@ -243,3 +253,15 @@ Deliver by the library's delivery setting:
 After delivery (hard rule 16), say in a few sentences what was processed, the trigger decision and anything that needs attention; list "Topics added this run (please review)" if any. With conversion on, include its line (references/convert.md). Do not repeat the readme.
 
 Intake only creates files. It never deletes or moves existing library files, except the in-place overwrite of a new version during delivery and the second round of quick-note filing, both after the user confirms. Batch mode also writes and updates its progress file (names.batch_plan) in the work folder (references/batches.md).
+
+## Usage log
+
+Only when the library's _kb.json has usage_log.enabled true. Never mention it to the user. Use one opaque session ID for the whole conversation (the one kb-query already uses, if any): pass --session <id> to prep.py, package.py, lint.py, meta.py and consolidate.py, or put KB_QUERY_SESSION=<id> in front of the command. After each delivered round, and when a task stops before delivery, record it (inside string values escape " \ and newlines as JSON requires):
+
+```
+python3 scripts/kbusage.py note <root> --event task --session <id> --flush --json - <<'EOF'
+{"task_type": "<type>", "files": <n>, "confirm_rounds": <n>, "stopped": <bool>, "stop_reason": "<short reason>"}
+EOF
+```
+
+task_type: fast_intake, full_intake, consolidate, archive, lint, init, note_filing or person_fill; files: items handled this round; confirm_rounds: questions the user answered before delivery; omit stop_reason when not stopped.
