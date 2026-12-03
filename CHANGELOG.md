@@ -4,32 +4,33 @@ Releases follow the "Version:" line of the three SKILL.md files; merging a versi
 
 ## 3.21.0
 
-Entities and people get structured records, queries run in levels with a local index, an optional usage log records runs and answers, and pushes survive concurrent fetches and busy remotes.
+Queries are tiered with output budgets and a session freshness check, entities are stored as structured, time-bound records, and person facts can be added from non-mail sources after confirmation.
 
-Query
-- `kbquery.py` answers in levels: an optional local full-text index (`kbindex.py`, enabled explicitly, rebuilt per changed file) and a bounded candidate retriever with an incremental cache; output stays within a soft budget and reports what was cut.
-- A shared task and delivery protocol separates facts, observations from the input, inferences, general knowledge and advice. Sourced deliverables carry a knowledge appendix with source versions and locations; a derived answer never becomes an independent source.
-- Read-only GitHub connectors and local checkouts follow one evidence policy; when a host cannot write, kb-note and kb-ingest return an unsaved draft and never claim a save.
-- `_kb.json` may list `query.secondary` file-name prefixes: those sources are still searched but ranked after all others, and the output counts the hits moved down. `--include-secondary` turns this off for questions about who said what and when, or when other sources do not answer.
-- On a clean session branch with no commits of its own, a query first switches to the default branch and checks freshness; a branch with its own commits or changes is left as it is.
+Querying
+- `kbquery.py` is the query entrypoint: it checks freshness once per conversation (`--session`), optionally reads entities, and searches in tiers (`--mode L1` to `L4`) with soft file and character budgets; truncated output lists what was left out and how to read it.
+- On a branch with no commits of its own and a clean working tree (a cloud session branch), `kbquery.py` switches to the default branch before reading. A branch with its own commits or a dirty tree is left as it is, and the answer says the library may not be current.
+- `_kb.json` `query.secondary` lists file-name prefixes of bulky secondary sources (for example exported chat logs). Their files are still searched but listed after every other source file; `--include-secondary` turns this off for questions about who said what or when.
+- An optional, rebuildable full-text index outside the repository narrows candidate files; a missing or broken index falls back to direct file search. Short wordings skip the index.
+- Read-only connectors and local queries share one evidence policy and a four-state coverage check; empty search results never prove absence.
+- A partial answer about a confirmed person ends with one offer to fill in that person's record.
 
-Entities and people
-- Identities, time-bound facts, source support and merge redirects are stored as structured records, with per-entity relation views. Intake registers candidates and integration tasks automatically; a source task clears only after its version was fully reviewed.
-- Identity extraction covers mail sources only (`.eml`/`.msg` originals, or a sender table at the top): `entity_email.py` pairs "name <address>" on one line and uses the address as the verified identifier, skipping shared mailboxes and pairs whose address does not match the surname. `kbentity.py retire-non-email` drops review tasks of non-mail sources.
-- Person fill-in mode in kb-ingest ("fill in person", "complete person record"): facts and relations (role, department, reporting line, responsibilities) about people whose identity is already confirmed may come from any source kind, each written only after the user confirms it in the conversation; such batches carry `user_confirmed: true`, and integration refuses non-mail batches without it, with candidates, or pointing at unconfirmed entities. kb-query offers this once after a partial answer about a person.
-- Migration and delivery use hash guards, checkpoints, resumable batches and safe rollback.
+Entities
+- Entities have library-namespaced IDs; facts and relations carry validity intervals, exact source locators and version-bound supports. Per-entity views and a catalog are rebuilt from the authoritative state; `kbentity.py` integrates, applies, rolls back, reconciles, merges and checks them with hash guards and checkpoints.
+- Identities (new people, candidates, identity decisions) come from mail sources only, where names come with addresses that can be checked. `entity_email.py` pairs names with addresses; `kbentity.py retire-non-email` drops review tasks of non-mail sources.
+- New kb-ingest mode "Person fill-in" ("fill in person", "complete person record"): facts and relations about people whose identity is already confirmed (role, team, reporting line, responsibilities) can come from any source kind. Each item is shown with its source and written only after the user confirms it in that conversation; integrate refuses a non-mail batch without `user_confirmed: true`, with candidates or identity decisions, or naming an unconfirmed entity.
+- Entity candidate tasks continue when the ordinary consolidation queue is empty; a source task is cleared only after a full semantic review of that source version.
+
+Delivery and sync
+- `kbgit.py commit` fetches the default branch and rebases onto it instead of `git pull --rebase`. A push rejected because another session pushed first is retried up to 6 times with a short random wait; a final failure prints `push failure kind: rejected|network|other`.
+- `package.py preview` skips line counts for files over 2 MB.
+- `index_tool.py write` also updates an entry count written as "Current entries:".
+- The entity records folder name defaults to the configured name (`entity_records_dir`) in every script.
 
 Usage log
-- When `_kb.json` sets `usage_log.enabled` to true, scripts and the assistant record runs, answers, follow-up feedback and tasks. Records are spooled outside the working tree and pushed to an orphan branch of the library repository (`usage_log.branch`, default `kb-usage-log`) without touching the working tree, HEAD or the default branch. Session IDs are stored only as hashes; logging errors never change a script's result. Off by default; skipped on platforms without `fcntl`.
+- With `_kb.json` `usage_log.enabled` true, the scripts and the assistant record runs, answers, feedback and tasks, and push them to an orphan branch of the library repository (`usage_log.branch`, default `kb-usage-log`) without touching the working tree or the default branch. Sessions are stored as hashes; recording errors never change a script's result.
 
-Git and delivery
-- `kbgit.py commit` fetches the default branch into `origin/<branch>` and rebases onto that ref instead of running `git pull --rebase`, so a concurrent fetch writing `.git/FETCH_HEAD` (such as the background usage-log push) can no longer break the rebase or point it at the wrong branch. The usage-log fetch itself uses `--no-write-fetch-head` where git supports it.
-- A push rejected because another session pushed first is retried up to 6 times with a short random wait; a final failure prints `push failure kind: rejected|network|other`.
-- `package.py` preview skips line counts for files over 2 MB.
-- `index_tool.py write` also updates the entry count on "Current entries:" lines.
-
-Documentation
-- The READMEs end with a Feedback section giving the maintainer's feedback address. The sensitive-data scanner allows that one full address (PUBLIC_ADDRESSES) and still reports every other e-mail address.
+Repository
+- - The READMEs end with a Feedback section giving the maintainer's feedback address. The sensitive-data scanner allows that one full address (PUBLIC_ADDRESSES) and still reports every other e-mail address. walkwithedi/edi-lab#206.
 
 ## 3.8.0
 
