@@ -30,7 +30,7 @@ Usage log
 - With `_kb.json` `usage_log.enabled` true, the scripts and the assistant record runs, answers, feedback and tasks, and push them to an orphan branch of the library repository (`usage_log.branch`, default `kb-usage-log`) without touching the working tree or the default branch. Sessions are stored as hashes; recording errors never change a script's result.
 
 Repository
-- - The READMEs end with a Feedback section giving the maintainer's feedback address. The sensitive-data scanner allows that one full address (PUBLIC_ADDRESSES) and still reports every other e-mail address. walkwithedi/edi-lab#206.
+- The READMEs end with a Feedback section giving the maintainer's feedback address. The sensitive-data scanner allows that one full address (PUBLIC_ADDRESSES) and still reports every other e-mail address. walkwithedi/edi-lab#206.
 
 ## 3.8.0
 
