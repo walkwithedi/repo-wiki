@@ -59,3 +59,9 @@ A scheduled task can run consolidation each night with nobody watching: its prom
    - A topic expansion or a new entity is applied as usual and listed under "Topics added this run (please review)".
 5. A failure stops the run where it is: a sync that stops (exit 3 or 4), a conflict with newer commits (exit 3 of the commit; never drop-local, never force), a push that failed (exit 5), a check that fails, a spec or status card not found. Rounds already delivered stay; nothing more is written. Notify (item 6) with the step, the message, and what is left.
 6. Notification: when the run consolidated at least one file or stopped on a failure, send one push notification to the user (the environment's notification tool; without one, the final reply is the record). In the library language, at most a few lines: library label; files consolidated and still in the queue; status-card, change-log and open-item changes by count, with the status-card items by name; changes turned into open items by the evidence check; topics or entities added; the commit short hashes; on a failure, what stopped and what is left. Send nothing when the queue was empty. Never send library content beyond these names and counts to any other service.
+
+## Entity integration gate
+
+Apply entity-integration.md to each consolidated mail source before clearing its queue item; other sources get no person extraction. Prepare WORK/entity-extractions.json, preserve unresolved identities, compare the current card, and let package preview integrate normalized records with the same delivery. After push, kbentity.py check must pass; failed source or view checks are unfinished work, never completed consolidation.
+
+When its ordinary queue is empty, read entity-integration.md section Pending-only maintenance and use kbentity pending to select bounded source groups. Do not report nothing to do while entity source tasks remain.

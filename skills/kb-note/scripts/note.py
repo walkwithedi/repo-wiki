@@ -32,6 +32,7 @@ from datetime import datetime, timedelta
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import kbconf  # noqa: E402
+import kbusage  # noqa: E402
 
 log = logging.getLogger("note")
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -148,9 +149,17 @@ def main():
     p.add_argument("--topic", required=True, help="a few words summing up the note")
     p.add_argument("--body", required=True, help="file holding the finished note")
     p.add_argument("--title", help="commit title (default: Quick note: <file name>)")
+    kbusage.add_args(ap)
+    kbusage.add_sub_args(sub)
     a = ap.parse_args()
     kbconf.setup_logging(a.log_level)
-    return cmd_save(a)
+
+    def dispatch(event):
+        code = cmd_save(a)
+        event.update(files=1, ok=0 if code else 1, failed=1 if code else 0)
+        return code
+    return kbusage.run_logged(kbusage.library_root(a.root), "note.py", dispatch, session=a.session,
+                              subcommand=a.cmd)
 
 
 if __name__ == "__main__":

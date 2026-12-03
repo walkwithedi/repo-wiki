@@ -48,6 +48,7 @@ from datetime import datetime
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import kbconf  # noqa: E402
+import kbusage  # noqa: E402
 
 log = logging.getLogger("meta")
 BAD_CHARS = re.compile(r'[\\/:*?"<>|\x00-\x1f]')
@@ -362,9 +363,18 @@ def main():
     p.add_argument("fixes", help="TSV: line, original, replacement or mask, optional occurrence")
     p.add_argument("--keep-last", type=int, default=4, help="characters a mask keeps (sensitivity.keep_last)")
     kbconf.add_log_args(ap)
+    kbusage.add_args(ap)
+    kbusage.add_sub_args(sub)
     a = ap.parse_args()
     kbconf.setup_logging(a.log_level)
+    # only a command that names a library, or a path inside one, can record
+    paths = [getattr(a, k, None) for k in ("library", "spec", "body", "fields")] + list(getattr(a, "files", []))
+    root = kbusage.library_root(*paths)
+    return kbusage.run_logged(root, "meta.py", lambda event: run_command(a, ap), session=a.session,
+                              subcommand=a.cmd)
 
+
+def run_command(a, ap):
     if a.cmd == "name":
         limit = a.max_len or (kbconf.default_limits(a.language)[1] if a.language else 0)
         name = file_name(a.partition, a.topic, a.type, a.title)

@@ -2,9 +2,34 @@
 
 Releases follow the "Version:" line of the three SKILL.md files; merging a version change to main publishes v<version> (.github/workflows/release.yml).
 
-## Unreleased
+## 3.21.0
 
-- The READMEs end with a Feedback section giving the maintainer's feedback address. The sensitive-data scanner allows that one full address (PUBLIC_ADDRESSES) and still reports every other e-mail address. walkwithedi/edi-lab#206. The version (the SKILL.md "Version:" lines) comes from the upstream export and is unchanged, so this ships with the next release.
+Entities and people get structured records, queries run in levels with a local index, an optional usage log records runs and answers, and pushes survive concurrent fetches and busy remotes.
+
+Query
+- `kbquery.py` answers in levels: an optional local full-text index (`kbindex.py`, enabled explicitly, rebuilt per changed file) and a bounded candidate retriever with an incremental cache; output stays within a soft budget and reports what was cut.
+- A shared task and delivery protocol separates facts, observations from the input, inferences, general knowledge and advice. Sourced deliverables carry a knowledge appendix with source versions and locations; a derived answer never becomes an independent source.
+- Read-only GitHub connectors and local checkouts follow one evidence policy; when a host cannot write, kb-note and kb-ingest return an unsaved draft and never claim a save.
+- `_kb.json` may list `query.secondary` file-name prefixes: those sources are still searched but ranked after all others, and the output counts the hits moved down. `--include-secondary` turns this off for questions about who said what and when, or when other sources do not answer.
+- On a clean session branch with no commits of its own, a query first switches to the default branch and checks freshness; a branch with its own commits or changes is left as it is.
+
+Entities and people
+- Identities, time-bound facts, source support and merge redirects are stored as structured records, with per-entity relation views. Intake registers candidates and integration tasks automatically; a source task clears only after its version was fully reviewed.
+- Identity extraction covers mail sources only (`.eml`/`.msg` originals, or a sender table at the top): `entity_email.py` pairs "name <address>" on one line and uses the address as the verified identifier, skipping shared mailboxes and pairs whose address does not match the surname. `kbentity.py retire-non-email` drops review tasks of non-mail sources.
+- Person fill-in mode in kb-ingest ("fill in person", "complete person record"): facts and relations (role, department, reporting line, responsibilities) about people whose identity is already confirmed may come from any source kind, each written only after the user confirms it in the conversation; such batches carry `user_confirmed: true`, and integration refuses non-mail batches without it, with candidates, or pointing at unconfirmed entities. kb-query offers this once after a partial answer about a person.
+- Migration and delivery use hash guards, checkpoints, resumable batches and safe rollback.
+
+Usage log
+- When `_kb.json` sets `usage_log.enabled` to true, scripts and the assistant record runs, answers, follow-up feedback and tasks. Records are spooled outside the working tree and pushed to an orphan branch of the library repository (`usage_log.branch`, default `kb-usage-log`) without touching the working tree, HEAD or the default branch. Session IDs are stored only as hashes; logging errors never change a script's result. Off by default; skipped on platforms without `fcntl`.
+
+Git and delivery
+- `kbgit.py commit` fetches the default branch into `origin/<branch>` and rebases onto that ref instead of running `git pull --rebase`, so a concurrent fetch writing `.git/FETCH_HEAD` (such as the background usage-log push) can no longer break the rebase or point it at the wrong branch. The usage-log fetch itself uses `--no-write-fetch-head` where git supports it.
+- A push rejected because another session pushed first is retried up to 6 times with a short random wait; a final failure prints `push failure kind: rejected|network|other`.
+- `package.py` preview skips line counts for files over 2 MB.
+- `index_tool.py write` also updates the entry count on "Current entries:" lines.
+
+Documentation
+- The READMEs end with a Feedback section giving the maintainer's feedback address. The sensitive-data scanner allows that one full address (PUBLIC_ADDRESSES) and still reports every other e-mail address.
 
 ## 3.8.0
 

@@ -20,7 +20,7 @@ Subcommands:
 add, update and write refuse to change a file that sits next to _kb.json (a library root):
 intake works on a copy in the work folder, and delivery puts the result in the library.
 Results go to stdout, logs to stderr. The header fields recognised are
-"Entries:" / "条目数：" and "Last updated:" / "最后更新：".
+"Entries:" / "条目数：" (also "Current entries:" / "当前条目数：") and "Last updated:" / "最后更新：".
 """
 import argparse
 import hashlib
@@ -37,7 +37,7 @@ SEP_RE = re.compile(r"\|?[\s:\-|｜]+\|?")
 NAME_HEADERS = {"file name", "file", "name", "文件名"}
 ORIG_HEADER_WORDS = ("source", "original", "原始文件名")
 HASH_HEADERS = {"en": "Source hash", "zh": "原文哈希"}
-COUNT_RE = re.compile(r"^(\s*(?:条目数|Entries)\s*[：:]\s*)\d+(.*)$", re.I)
+COUNT_RE = re.compile(r"^(\s*(?:当前|Current\s+)?(?:条目数|Entries)\s*[：:]\s*)\d+(.*)$", re.I)
 DATE_RE = re.compile(r"^(\s*(?:最后更新|Last updated)[^：:]*[：:]\s*)\S+(.*)$", re.I)
 
 

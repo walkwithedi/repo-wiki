@@ -51,6 +51,7 @@ import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import kbconf  # noqa: E402
+import kbusage  # noqa: E402
 import meta  # noqa: E402
 
 log = logging.getLogger("prep")
@@ -459,6 +460,7 @@ def cmd_file_batch(a):
     except (OSError, ValueError) as e:
         print(f"refused: cannot read {a.decisions}: {e}")
         return 2
+    getattr(a, "event", {})["files"] = len(items)
     index = work_copy(a.work, root, names["index"])
     if not index:
         print("refused: no file index in the library or the work folder")
@@ -599,10 +601,21 @@ def main():
     p.add_argument("--out", required=True, help="output folder of this batch, empty or new")
     p.add_argument("--backend", choices=["github", "local"], default="github")
     p.add_argument("--max-len", type=int, default=0, help="Table D file name limit")
+    kbusage.add_args(ap)
+    kbusage.add_sub_args(sub)
     a = ap.parse_args()
     kbconf.setup_logging(a.log_level)
-    return {"scan": cmd_scan, "file": cmd_file, "scan-batch": cmd_scan_batch,
-            "file-batch": cmd_file_batch}[a.cmd](a)
+    cmd = {"scan": cmd_scan, "file": cmd_file, "scan-batch": cmd_scan_batch, "file-batch": cmd_file_batch}[a.cmd]
+
+    def dispatch(event):
+        a.event = event
+        event["files"] = len(a.sources) if a.cmd == "scan-batch" else 1
+        code = cmd(a)
+        event["ok"] = event["files"] if not code else 0
+        event["failed"] = event["files"] - event["ok"]
+        return code
+    root = kbusage.library_root(a.library)
+    return kbusage.run_logged(root, "prep.py", dispatch, session=a.session, subcommand=a.cmd)
 
 
 if __name__ == "__main__":

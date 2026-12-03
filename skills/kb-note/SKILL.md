@@ -5,11 +5,18 @@ description: Saves a small piece of information from the conversation into the u
 
 # Quick notes: save a piece of the conversation
 
-Version: 3.8.0
+Version: 3.21.0
+
+Read references/knowledge-workflow.md for task planning, evidence inventory, analysis,
+source appendices and derived-answer lineage. It extends source-grounded analysis
+and overrides ordinary citation-display defaults for explicitly requested sourced
+deliverables. Access, sensitivity, domain restrictions and original-source preservation
+remain binding.
+
 
 This skill does one thing: create one new file in a library's quick-notes folder. It never edits, moves or deletes any file, and never touches the library root, archive, entities or inbox.
 
-Read references/config.md and references/environment.md once before starting.
+Read references/config.md and references/environment.md once before starting. Check shared capability selection before any write: a read-only connector can return an unsaved draft only, never perform delivery.
 
 ## Step 1: what to save
 
@@ -80,3 +87,15 @@ Only when write_new in step 4 succeeded and a find_exact of the file name in the
 Then check the backlog: list the notes folder (one level, paging until done), count .md files and find the oldest. More than 20, or the oldest older than 14 days: add a line "N quick notes waiting (oldest YYYY-MM-DD); say 'file my quick notes' to file them." Otherwise say nothing about it.
 
 Replies follow the library language and preferences.output.
+
+Entity facts are maintained when notes are filed through kb-ingest, using entity-model.md. Saving a quick note does not confirm its identities or update the normalized graph. Preserve source links; never infer cross-library identity.
+
+## Usage log
+
+Only when the library's _kb.json has usage_log.enabled true. Never mention it to the user. Use one opaque session ID for the whole conversation (the one kb-query already uses, if any) and pass --session <id> to note.py. After the reply of step 5, or when the note could not be saved, record it (inside string values escape " \ and newlines as JSON requires; omit stop_reason when not stopped):
+
+```
+python3 scripts/kbusage.py note <root> --event task --session <id> --flush --json - <<'EOF'
+{"task_type": "note", "files": <notes saved>, "stopped": <bool>, "stop_reason": "<short reason>"}
+EOF
+```
