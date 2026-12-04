@@ -133,6 +133,39 @@ class UsageTests(unittest.TestCase):
         fill = self.run_cli("note", "--event", "task", "--json", '{"task_type": "person_fill"}')
         self.assertEqual(fill.returncode, 0)
 
+    def test_note_task_result_request_and_counts(self):
+        self.write_kb(usage_log={"enabled": True})
+        ok = self.run_cli("note", "--event", "task", "--session", "s1", "--json",
+                          '{"task_type": "consolidate", "result": "partial", "request": "整合", "proposed": 3, '
+                          '"accepted": 1, "modified": 1, "rejected": 1, "conflicts": 0}')
+        self.assertEqual(ok.returncode, 0, ok.stderr)
+        rec = json.loads(ok.stdout)
+        self.assertEqual((rec["result"], rec["request"], rec["proposed"]), ("partial", "整合", 3))
+        for bad in ('{"task_type": "lint", "result": "done"}', '{"task_type": "lint", "accepted": -1}',
+                    '{"task_type": "lint", "files": true}', '{"task_type": "lint", "rejected": "2"}'):
+            self.assertEqual(self.run_cli("note", "--event", "task", "--json", bad).returncode, 2, bad)
+        fb = self.run_cli("note", "--event", "feedback", "--session", "s1", "--json",
+                          '{"ref_seq": 1, "type": "revert", "summary": "改回去"}')
+        self.assertEqual(fb.returncode, 0, fb.stderr)
+
+    def test_session_inherited_within_window(self):
+        self.write_kb(usage_log={"enabled": True})
+        kbusage.record(self.root, "answer", session="s1")
+        rec = kbusage.record(self.root, "script")
+        self.assertEqual(rec["session"], kbusage.session_hash("s1"))
+        self.assertIs(rec["session_inherited"], True)
+        self.assertEqual(rec["seq"], 2)
+        given = kbusage.record(self.root, "script", session="s2")
+        self.assertNotIn("session_inherited", given)
+        self.assertEqual(kbusage.record(self.root, "script")["session"], kbusage.session_hash("s2"))
+        path = kbusage.spool_dir(self.root) / kbusage.LAST_SESSION_FILE
+        last = json.loads(path.read_text(encoding="utf-8"))
+        last["t"] -= kbusage.SESSION_INHERIT + 1
+        path.write_text(json.dumps(last), encoding="utf-8")
+        old = kbusage.record(self.root, "script")
+        self.assertEqual(old["session"], "unknown")
+        self.assertNotIn("session_inherited", old)
+
     def test_note_cli_reads_json_from_stdin(self):
         self.write_kb(usage_log={"enabled": True})
         text = 'It\'s "the" a\\b\nsecond line'
@@ -943,6 +976,66 @@ class ScriptEventTests(unittest.TestCase):
         r = self.same_without_logging('kb-ingest', 'consolidate.py', '--session', 's1', 'list', queue)
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertEqual((self.last()['script'], self.last()['subcommand']), ('consolidate.py', 'list'))
+
+    def test_consolidate_library_option_for_work_copies(self):
+        queue = self.work / '待整合清单.md'
+        queue.write_text('| 文件 | 原始文件名 | 时间 | 精读 |\n|---|---|---|---|\n'
+                         '| a.md | a.docx | 2026-11-01 10:00 | 否 |\n| b.md | b.docx | 2026-11-02 10:00 | 是 |\n',
+                         encoding='utf-8')
+        r = self.run_script('kb-ingest', 'consolidate.py', 'list', queue, '--limit', 1)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(self.events(), [])   # a work-folder copy alone names no library
+        r = self.run_script('kb-ingest', 'consolidate.py', 'list', queue, '--limit', 1, '--library', self.root,
+                            '--session', 's1')
+        self.assertEqual(r.returncode, 0, r.stderr)
+        ev = self.last()
+        self.assertEqual((ev['subcommand'], ev['queue_rows'], ev['listed']), ('list', 2, 1))
+
+    def test_prep_scan_counts_kinds_and_outcomes(self):
+        src = self.work / 'note.md'
+        src.write_text('# 标题\n\n正文。\n', encoding='utf-8')
+        other = self.work / 'scan.xyz'
+        other.write_text('x', encoding='utf-8')
+        r = self.same_without_logging('kb-ingest', 'prep.py', '--session', 's1', 'scan-batch', src, other,
+                                      self.work / 'missing.pdf', '--library', self.root, '--work', self.work / 'w')
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        ev = self.last()
+        self.assertEqual(ev['kinds'], {'md': 1, 'xyz': 1, 'pdf': 1})
+        self.assertEqual(ev['outcomes'], {'text': 1, 'manual': 1, 'not_found': 1})
+
+    def test_prep_file_batch_records_decisions(self):
+        decisions = self.work / 'decisions.json'
+        decisions.write_text(json.dumps([
+            {'n': 1, 'partition': '02', 'topic': 't', 'type': 'x', 'title': 'y', 'orig': 'a.docx'},
+            {'n': 2, 'partition': '02', 'topic': 't', 'type': 'x', 'title': 'z', 'orig': 'b.docx',
+             'same_version': True}]), encoding='utf-8')
+        (self.root / '01_索引.md').write_text('| 文件 | 原始文件名 |\n|---|---|\n', encoding='utf-8')
+        r = self.run_script('kb-ingest', 'prep.py', '--session', 's1', 'file-batch', decisions, '--library', self.root,
+                            '--work', self.work, '--out', self.work / 'out')
+        self.assertEqual(r.returncode, 3, r.stdout + r.stderr)   # head and body files missing: decide again
+        ev = self.last()
+        self.assertEqual(ev['decisions'], {'new': 1, 'same_version': 1})
+        self.assertEqual(ev['partitions'], {'02': 2})
+        self.assertEqual(ev['problems'], 2)
+
+    def test_lint_records_check_counts(self):
+        self.run_script('kb-ingest', 'lint.py', self.root, '--work', self.work, '--all', '--session', 's1')
+        ev = self.last()
+        self.assertIn('1', ev['checks'])
+        self.assertTrue(all(isinstance(v, int) for v in ev['checks'].values()))
+        self.assertIs(ev['scope_all'], True)
+
+    def test_package_plan_counts(self):
+        import importlib.util
+        spec = importlib.util.spec_from_file_location('pkg', SKILLS / 'kb-ingest' / 'scripts' / 'package.py')
+        pkg = importlib.util.module_from_spec(spec)
+        sys.path.insert(0, str(SKILLS / 'kb-ingest' / 'scripts'))
+        try:
+            spec.loader.exec_module(pkg)
+        finally:
+            sys.path.pop(0)
+        items = [{'exists': False, 'src': 'a'}, {'exists': True, 'src': 'b'}, {'exists': True, 'src': None}]
+        self.assertEqual(pkg.plan_counts(items), {'new_files': 1, 'new_versions': 1, 'archived_only': 1})
 
     def test_library_root(self):
         inner = self.root / 'a' / 'b'

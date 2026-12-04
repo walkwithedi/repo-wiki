@@ -463,11 +463,19 @@ def main():
     kbusage.add_args(ap)
     a = ap.parse_args()
     kbconf.setup_logging(a.log_level)
-    return kbusage.run_logged(kbusage.library_root(a.root), "lint.py", lambda event: lint_main(a),
+    return kbusage.run_logged(kbusage.library_root(a.root), "lint.py", lambda event: lint_main(a, event),
                               session=a.session)
 
 
-def lint_main(a):
+CHECK_LINE = re.compile(r"^(\d{1,2})\. [^:\n]+: (\d+)", re.M)
+
+
+def check_counts(report):
+    """{check number: first count on its line} of a report, for the usage log (no names or paths)."""
+    return {m.group(1): int(m.group(2)) for m in CHECK_LINE.finditer(report)}
+
+
+def lint_main(a, event=None):
     try:
         lib = Library(os.path.abspath(a.root))
     except kbconf.ConfigError as e:
@@ -476,7 +484,11 @@ def lint_main(a):
     if os.path.abspath(a.work).startswith(lib.root + os.sep):
         print("refused: the work folder must be outside the library root")
         return 2
-    sys.stdout.write(run(lib, os.path.abspath(a.work), a.all, a.days, a.max_sources, a.list))
+    report = run(lib, os.path.abspath(a.work), a.all, a.days, a.max_sources, a.list)
+    sys.stdout.write(report)
+    if event is not None:
+        event["checks"] = check_counts(report)
+        event["scope_all"] = bool(a.all)
     return 0
 
 

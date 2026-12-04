@@ -15,6 +15,9 @@ conclusions into a filed topic file without touching its body, and clearing the 
       Removes those rows from a work-folder copy of the queue. Refuses a queue that sits in a library
       root (next to _kb.json): delivery puts the copy back.
 
+--library ROOT (before or after the subcommand) names the library for the usage log when the queue and
+topic files are work-folder copies outside it.
+
 stdout: the result. stderr: log. Exit codes: 0 ok; 2 bad arguments or unreadable file; 3 refused.
 """
 import argparse
@@ -61,6 +64,7 @@ def cmd_list(a):
     lines = read(a.queue).split("\n")
     rs = sorted(rows(lines), key=lambda r: r[1][2])
     print(f"queue: {len(rs)} files" + (f", oldest filed {rs[0][1][2]}" if rs else ""))
+    getattr(a, "event", {}).update(queue_rows=len(rs), listed=len(rs[:a.limit or None]))
     for _, c in rs[:a.limit or None]:
         print(f"{c[0]} | {c[1]} | {c[2]} | {'close-read' if c[3].lower() in YES else 'check only'}")
     if a.limit and len(rs) > a.limit:
@@ -151,12 +155,15 @@ def main():
     p = sub.add_parser("fill"); p.add_argument("topic"); p.add_argument("head"); p.add_argument("out")
     p = sub.add_parser("done"); p.add_argument("queue"); p.add_argument("--name", action="append", required=True)
     kbusage.add_args(ap)
+    ap.add_argument("--library", help="library root, for the usage log when working on work-folder copies")
     kbusage.add_sub_args(sub)
+    for sp in sub.choices.values():
+        sp.add_argument("--library", default=argparse.SUPPRESS, help=argparse.SUPPRESS)
     a = ap.parse_args()
     kbconf.setup_logging(a.log_level)
     cmd = {"list": cmd_list, "fill": cmd_fill, "done": cmd_done}[a.cmd]
     # the queue and topic files are work-folder copies: only a path inside a library records
-    root = kbusage.library_root(getattr(a, "queue", None), getattr(a, "topic", None))
+    root = kbusage.library_root(a.library, getattr(a, "queue", None), getattr(a, "topic", None))
 
     def dispatch(event):
         a.event = event

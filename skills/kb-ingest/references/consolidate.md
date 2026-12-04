@@ -8,7 +8,7 @@ Trigger: "consolidate", "整合", "整合入库", the choice after a fast intake
 
 1. Step 0, then read the spec, status card and open items (on disk the spec and status card as Check 2 of SKILL.md says: kbconf.py spec, and the status-card blocks of each queued file with kbfind.py find; the open items whole); of the file index and the change log only what you need (their reading conditions in params assume a trigger; consolidation always may change them, item by item as hard rule 9 says). Read the glossary when a term issue comes up.
 2. Copy the queue into a work folder and list the round:
-   python3 scripts/consolidate.py list <work>/<queue name> --limit <intake.consolidate_files>
+   python3 scripts/consolidate.py list <work>/<queue name> --limit <intake.consolidate_files> --library <library root>
    Empty queue: say so and stop.
 3. Say in one line how many files wait and how many rounds that makes; go straight on with the first round.
 
@@ -32,7 +32,7 @@ Then the summary files:
 5. Ask once, as a choice: Accept all (recommended) / Leave some out first / Cancel the round. In Chinese: 全部采用 / 先剔除其中几条 / 取消本轮. When the request says the run is unattended (the user allowed everything beforehand and nobody answers), do not ask: take Accept all, and write "unattended, all accepted" into the readme's change section. "Leave some out": ask which numbers, as a second choice when there are four or fewer, otherwise in one line; changes left out are not applied and their files stay in the queue with a note in the readme ("changes not accepted: <numbers>"). Cancel: nothing is written; the queue is unchanged.
 6. Apply the accepted changes to the status card, change log and open items (and entity overviews where a trigger names a core entity) with card_patch.py, one patch per file, as SKILL.md step 5 and "Rewrite check" say; the numbered change list of step 4 becomes the patches. Never deliver a file that fails the check.
 7. Remove the consolidated files from the queue copy:
-   python3 scripts/consolidate.py done <work>/<queue name> --name <file> [--name <file> ...]
+   python3 scripts/consolidate.py done <work>/<queue name> --name <file> [--name <file> ...] --library <library root>
    Files whose changes were left out stay.
 8. Put the queue copy, the rewritten summary files and the spec into <work>/out/ next to the filled topic files, write the readme (params sections; the change section lists the accepted changes by number), and deliver as the backend file says: the preview shows that each filled topic file's pre-consolidation copy moves to the archive folder. The user already reviewed the changes, so deliver after the preview without asking again.
 9. One progress line:
