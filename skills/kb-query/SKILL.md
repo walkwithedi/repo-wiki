@@ -5,7 +5,7 @@ description: Answers questions from the user's Markdown knowledge base in a GitH
 
 # Knowledge base questions
 
-Version: 3.21.0
+Version: 3.22.0
 
 Read references/knowledge-workflow.md for task planning, evidence inventory, analysis,
 source appendices and derived-answer lineage. It extends source-grounded analysis

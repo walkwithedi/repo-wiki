@@ -5,7 +5,7 @@ description: Files Office, PDF, mail, pictures and text into an evergreen Markdo
 
 # Knowledge base intake, archive, health check and init
 
-Version: 3.21.0
+Version: 3.22.0
 
 Read references/knowledge-workflow.md for task planning, evidence inventory, analysis,
 source appendices and derived-answer lineage. It extends source-grounded analysis
@@ -256,12 +256,22 @@ Intake only creates files. It never deletes or moves existing library files, exc
 
 ## Usage log
 
-Only when the library's _kb.json has usage_log.enabled true. Never mention it to the user. Use one opaque session ID for the whole conversation (the one kb-query already uses, if any): pass --session <id> to prep.py, package.py, lint.py, meta.py and consolidate.py, or put KB_QUERY_SESSION=<id> in front of the command. After each delivered round, and when a task stops before delivery, record it (inside string values escape " \ and newlines as JSON requires):
+Only when the library's _kb.json has usage_log.enabled true. Never mention it to the user; the delivery note never refers to it. Use one opaque session ID for the whole conversation (the one kb-query already uses, if any): pass --session <id> to prep.py, package.py, lint.py, meta.py and consolidate.py, or put KB_QUERY_SESSION=<id> in front of the command; give consolidate.py --library <library root> too, since it works on work-folder copies. The scripts record their own counts (file kinds, conversion outcomes, placement decisions, new files and new versions, health-check counts); you record what only the conversation shows. Pass the JSON on standard input as below; inside string values escape " \ and newlines as JSON requires.
+
+1. A new message about the previous delivery or report (it corrects, undoes, questions or approves what that round did): before handling it, record feedback with that task's seq and type correction (something was filed, named, versioned or concluded wrongly), revert (undo or put back what was delivered), rephrase (asks again in other words), followup, source_request or satisfied (explicit approval). A change the user asks for at a preview, before delivery, is a correction too, with the seq of the last task recorded in this conversation; skip it when there is none:
 
 ```
-python3 scripts/kbusage.py note <root> --event task --session <id> --flush --json - <<'EOF'
-{"task_type": "<type>", "files": <n>, "confirm_rounds": <n>, "stopped": <bool>, "stop_reason": "<short reason>"}
+python3 scripts/kbusage.py note <root> --event feedback --session <id> --flush --json - <<'EOF'
+{"ref_seq": <seq>, "type": "<type>", "summary": "<the user's words, short>"}
 EOF
 ```
 
-task_type: fast_intake, full_intake, consolidate, archive, lint, init, note_filing or person_fill; files: items handled this round; confirm_rounds: questions the user answered before delivery; omit stop_reason when not stopped.
+2. After each delivered round, and when a task stops before delivery, once per library:
+
+```
+python3 scripts/kbusage.py note <root> --event task --session <id> --flush --json - <<'EOF'
+{"task_type": "<type>", "result": "<result>", "request": "<the user's request, short>", "files": <n>, "confirm_rounds": <n>, "stopped": <bool>, "stop_reason": "<short reason>"}
+EOF
+```
+
+task_type: fast_intake, full_intake, consolidate, archive, lint, init, note_filing or person_fill; result: delivered, partial (only part of the round was delivered), stopped (nothing delivered) or nothing_to_do; request: the user's words that started the task; files: items handled this round; confirm_rounds: questions the user answered before delivery; omit stop_reason when not stopped. Consolidation, quick-note filing and person fill-in add proposed (conclusions, notes or facts put to the user), accepted, modified (accepted after a change) and rejected; consolidation adds conflicts (contradictions with existing conclusions found); scheduled consolidation counts every adopted conclusion as accepted. It prints the record; keep its seq for feedback.

@@ -20,6 +20,13 @@ note --flush pushes synchronously for at most NOTE_FLUSH_TIMEOUT seconds; when t
 fails, finds another flush running, or the last push failed less than RECENT_FAILURE seconds ago,
 the push is left to a detached background flush instead.
 
+A record made without a session ID inherits the session hash last used in the same spool when that was
+less than SESSION_INHERIT seconds ago (and carries "session_inherited": true), so scripts run without
+--session still join the conversation that called them; with no recent session it is "unknown".
+
+A task event may carry "result" and "request" (the user's words); feedback's ref_seq points to the
+answer or task event it reacts to.
+
 Without fcntl (Windows) recording and pushing are silent no-ops.
 
 Commands:
@@ -60,6 +67,8 @@ FLUSH_LOCK = 'flush.lock'
 FLUSH_LOG = 'flush.log'
 FLUSH_LOG_MAX = 256 * 1024   # flush.log is emptied before appending once it is larger than this
 RUN_FILE = 'usage-run'
+LAST_SESSION_FILE = 'usage-last-session'   # {"session": <hash>, "t": <epoch seconds>}
+SESSION_INHERIT = 6 * 3600   # seconds a session hash is inherited by records made without one
 RUN_RE = re.compile(r'^[0-9a-f]{8}$')
 NOTE_FLUSH_TIMEOUT = 3.0     # note --flush: longest synchronous push before an answer
 RECENT_FAILURE = 300         # seconds: after a failed push, note --flush goes straight to the background
@@ -74,15 +83,18 @@ COMMON = ('ts', 'library', 'session', 'run', 'seq', 'event', 'skill', 'skill_ver
           'script_sha', 'entry', 'elapsed_ms', 'exit_code', 'error')
 
 ANSWER_RESULTS = ('answered', 'partial', 'coverage_incomplete', 'not_found', 'no_search')
-FEEDBACK_TYPES = ('source_request', 'correction', 'rephrase', 'followup', 'satisfied')
+FEEDBACK_TYPES = ('source_request', 'correction', 'rephrase', 'followup', 'satisfied', 'revert')
 TASK_TYPES = ('fast_intake', 'full_intake', 'consolidate', 'archive', 'lint', 'init',
               'note', 'note_filing', 'chat_ingest', 'person_fill')
 OPTIONAL = {
     'answer': ('question', 'searches', 'final_mode', 'escalated', 'basis_files', 'used_notes',
                'used_snapshot', 'conflict', 'ref_seq'),
     'feedback': ('summary',),
-    'task': ('files', 'confirm_rounds', 'stopped', 'stop_reason'),
+    'task': ('files', 'confirm_rounds', 'stopped', 'stop_reason', 'result', 'request',
+             'proposed', 'accepted', 'modified', 'rejected', 'conflicts'),
 }
+TASK_RESULTS = ('delivered', 'partial', 'stopped', 'nothing_to_do')
+TASK_COUNTS = ('files', 'confirm_rounds', 'proposed', 'accepted', 'modified', 'rejected', 'conflicts')
 
 
 _ENABLED = {}
@@ -262,6 +274,30 @@ def run_id(folder):
     return run
 
 
+def session_for(folder, session):
+    """(session hash, inherited) for a record; the caller holds the lock.
+
+    A given session is remembered for later records without one; those inherit it for SESSION_INHERIT
+    seconds.
+    """
+    path = folder / LAST_SESSION_FILE
+    if session:
+        h = session_hash(session)
+        try:
+            write_atomic(path, json.dumps({'session': h, 't': int(time.time())}))
+        except OSError as e:
+            log.debug('last session not saved: %s', e)
+        return h, False
+    try:
+        last = json.loads(path.read_text(encoding='utf-8'))
+        h, t = last['session'], last['t']
+        if SESSION_RE.match(str(h)) and h != 'unknown' and 0 <= time.time() - t < SESSION_INHERIT:
+            return h, True
+    except (OSError, ValueError, TypeError, KeyError):
+        pass
+    return 'unknown', False
+
+
 def write_atomic(path, text):
     """Replace a file with text so a crash leaves either the old or the new content."""
     fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=path.name + '.', suffix='.tmp')
@@ -309,6 +345,9 @@ def write_record(root, event, session, script_path, own, fields):
         with open(folder / LOCK_FILE, 'a') as lock:
             fcntl.flock(lock, fcntl.LOCK_EX)
             try:
+                rec['session'], inherited = session_for(folder, session)
+                if inherited:
+                    rec['session_inherited'] = True
                 rec['run'] = run_id(folder)
                 rec['seq'] = next_seq(folder, rec['session'])
                 line = json.dumps(rec, ensure_ascii=False) + '\n'
@@ -699,6 +738,13 @@ def check_note(event, data):
         problems.append(f'{required} must be one of: {", ".join(choices)}')
     if event == 'answer' and 'ref_seq' in data and not positive_int(data['ref_seq']):
         problems.append('ref_seq must be a positive integer')
+    if event == 'task':
+        if 'result' in data and data['result'] not in TASK_RESULTS:
+            problems.append(f'result must be one of: {", ".join(TASK_RESULTS)}')
+        for k in TASK_COUNTS:
+            v = data.get(k)
+            if k in data and not (isinstance(v, int) and not isinstance(v, bool) and v >= 0):
+                problems.append(f'{k} must be a non-negative integer')
     return problems
 
 

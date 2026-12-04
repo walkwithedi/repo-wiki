@@ -210,9 +210,60 @@ def scan_one(cfg, source, n, work, spec=None, max_heading_len=0, no_convert=Fals
     return 0, card, pictures
 
 
+def scan_outcome(code, card):
+    """(outcome, conversion reason or None) of one scanned item, read from its card, for the usage log.
+
+    outcome: duplicate, not_found, converted, text, convert_fallback (the converter gave up), manual
+    (conversion off or not possible) or cleanup_failed.
+    """
+    if code == 3:
+        return "duplicate", None
+    if code:
+        return "not_found", None
+    for ln in card:
+        if ln.startswith("conversion: off"):
+            return "manual", None
+        if ln.startswith("conversion: "):
+            return "convert_fallback", ln[len("conversion: "):].split(": read the original")[0][:200]
+        if ln.startswith("cleanup failed"):
+            return "cleanup_failed", None
+    for ln in card:
+        if ln.startswith("body: "):
+            return ("converted" if "(converted)" in ln else "text"), None
+    return "manual", None
+
+
+def tally(a, source, code, card):
+    """Count one scanned item into the usage event: kinds (by extension), outcomes, conversion reasons."""
+    event = getattr(a, "event", None)
+    if event is None:
+        return
+    outcome, reason = scan_outcome(code, card)
+    ext = os.path.splitext(source)[1].lower().lstrip(".") or "none"
+    for key, value in (("kinds", ext), ("outcomes", outcome)):
+        event.setdefault(key, {})
+        event[key][value] = event[key].get(value, 0) + 1
+    if reason and len(event.setdefault("convert_reasons", [])) < 10:
+        event["convert_reasons"].append(reason)
+    log.debug("item %s: %s", ext, outcome)
+
+
+def count_decisions(a, partitions, same_flags):
+    """Record placement decisions in the usage event: partitions used and new versus next-version items."""
+    event = getattr(a, "event", None)
+    if event is None:
+        return
+    parts = {}
+    for p in partitions:
+        parts[str(p)] = parts.get(str(p), 0) + 1
+    event["partitions"] = parts
+    event["decisions"] = {"new": sum(not s for s in same_flags), "same_version": sum(bool(s) for s in same_flags)}
+
+
 def cmd_scan(a):
     cfg = load(a.library)
     code, card, _ = scan_one(cfg, a.source, a.n, a.work, a.spec, a.max_heading_len, a.no_convert)
+    tally(a, a.source, code, card)
     if code == 0:
         card.append("next: place it (step 1), write the head file, then prep.py file")
     print("\n".join(card))
@@ -283,6 +334,7 @@ def cmd_scan_batch(a):
     for k, source in enumerate(a.sources):
         n = a.start + k
         code, card, pics = scan_one(cfg, source, n, a.work, spec, a.max_heading_len, a.no_convert)
+        tally(a, source, code, card)
         if pics:
             pictures += pics
             pic_files += 1
@@ -366,6 +418,7 @@ def cmd_file(a):
         if not os.path.isfile(p):
             print(f"refused: {p} not found")
             return 2
+    count_decisions(a, [a.partition], [a.same_version])
     args = ["name", "--partition", a.partition, "--topic", a.topic, "--type", a.type, "--title", a.title]
     args += ["--max-len", a.max_len] if a.max_len else ["--language", cfg.get("language", "en")]
     code, out = run("meta.py", *args)
@@ -510,7 +563,10 @@ def cmd_file_batch(a):
             problems.append(f"item {n}: source not found: {source}")
             continue
         plan.append((n, name, fields["orig"], source, same, head_p, body_p))
+    count_decisions(a, [it.get("partition") for it in items if isinstance(it, dict)],
+                    [isinstance(it, dict) and it.get("same_version") for it in items])
     if problems:
+        getattr(a, "event", {})["problems"] = len(problems)
         for p in problems:
             print(f"decide: {p}")
         print(f"Result: {len(problems)} item(s) to decide; nothing written. Fix decisions.json and run again.")

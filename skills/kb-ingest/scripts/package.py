@@ -244,6 +244,7 @@ def cmd_preview(a):
     new = [i for i in items if not i["exists"]]
     upd = [i for i in items if i["exists"] and not i.get("replace")]
     again_items = [i for i in items if i.get("replace")]
+    getattr(a, "event", {}).update(plan_counts(items))
     print("=== Preview ===")
     print(f"Library: {plan['library']} ({root})")
     print(f"New files: {len(new)}")
@@ -374,6 +375,13 @@ def plan_root(plan_path):
         return None
 
 
+def plan_counts(items):
+    """Usage-log counts of a plan: new files, new versions of existing files, old copies archived only."""
+    return {"new_files": sum(not i["exists"] for i in items),
+            "new_versions": sum(bool(i["exists"] and i["src"]) for i in items),
+            "archived_only": sum(bool(i["exists"] and not i["src"]) for i in items)}
+
+
 def cmd_deliver(a):
     finish(a.plan, a.commit, a.class_a_reviewed, getattr(a, "event", {}))
 
@@ -381,13 +389,16 @@ def cmd_deliver(a):
 def finish(plan_path, title, class_a_reviewed, event=None):
     """Deliver the plan; with a title (GitHub backend), commit and push exactly what was written.
 
-    event, when given, receives files, ok, failed and the stage times write_ms and push_ms.
+    event, when given, receives files, ok, failed, the plan counts (new_files, new_versions,
+    archived_only) and the stage times write_ms and push_ms.
     """
     event = {} if event is None else event
     started = time.perf_counter()
     fail, log_path, written, plan = deliver(plan_path)
     event.update(files=len(written) + fail, ok=len(written), failed=fail,
                  stages={"write_ms": int((time.perf_counter() - started) * 1000)})
+    if isinstance(plan, dict) and isinstance(plan.get("items"), list):
+        event.update(plan_counts(plan["items"]))
     if fail:
         if title:
             print("Not committed: the delivery had failures; fix them and deliver again.")

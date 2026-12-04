@@ -2,6 +2,18 @@
 
 Releases follow the "Version:" line of the three SKILL.md files; merging a version change to main publishes v<version> (.github/workflows/release.yml).
 
+## 3.22.0
+
+The usage log covers intake and consolidation the way it covers queries: scripts record their own counts, the assistant records the outcome and the user's request, and the user's reaction to a delivery is recorded as feedback.
+
+Usage log
+- `prep.py scan` and `scan-batch` record file kinds by extension, the outcome of each item (converted, text, convert_fallback, manual, cleanup_failed, duplicate, not_found) and up to 10 conversion failure reasons; `file` and `file-batch` record placement decisions (new files and next versions), items per partition and how many items were sent back to decide again.
+- `package.py` preview and delivery record new files, new versions and old copies only archived; `lint.py` records the first count of each check and whether every topic file was checked; `consolidate.py list` records the queue size and the rows listed.
+- `consolidate.py` accepts `--library <library root>` (before or after the subcommand), so runs on work-folder copies of the queue are recorded too.
+- Task events take optional `result` (delivered, partial, stopped, nothing_to_do), `request` (the user's words) and, for consolidation, quick-note filing and person fill-in, `proposed`, `accepted`, `modified`, `rejected` and `conflicts`; counts must be non-negative integers.
+- Feedback gains the type `revert` (undo or put back a delivery), and its `ref_seq` may point to a task. kb-ingest records feedback on a new message about the previous delivery or report, including changes asked for at a preview.
+- A record made without a session ID inherits the session last used in the same spool within 6 hours and carries `session_inherited: true`; after that it is still `unknown`.
+
 ## 3.21.0
 
 Queries are tiered with output budgets and a session freshness check, entities are stored as structured, time-bound records, and person facts can be added from non-mail sources after confirmation.
