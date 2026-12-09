@@ -8,7 +8,9 @@ last --days days (by git history, else by file time), or every file with --all. 
 report of lint.md, each list capped at --list lines with its total:
 
   1 stray files          names the skills never use as a source, files that are not .md
-  2 same-name copies     not applicable on disk: a folder holds one file per name
+  2 version families     topic files whose short titles differ only by a trailing version marker, date or
+                         copy number (index_tool.py family_key), each group listed: the naming rule wants
+                         one file per material, older versions in git history
   3 Table E and pages    entities without a page, pages without an entity, pages without an identity
                          line, related-files lists out of date (entity_pages.py --in-place fixes them)
   4 format (YAML mode)   no front matter; fields most files have but this one lacks; dates not ISO;
@@ -42,6 +44,7 @@ from datetime import date, datetime
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import entity_pages  # noqa: E402
+import index_tool  # noqa: E402
 import kbconf  # noqa: E402
 import kbusage  # noqa: E402
 
@@ -58,6 +61,7 @@ NAME_YM = re.compile(r"(?<!\d)(20\d{2})[-_.年]?(0[1-9]|1[0-2]|[1-9](?=月))(?:�
 STAMP_RE = re.compile(r"\d{8}")
 PENDING = "<!-- kb:conclusions-pending -->"
 PART_KEYS = ("partition", "分区")
+FAMILY_NAMES = 4  # file names listed per version family
 TOPIC_KEYS = ("topic", "议题")
 
 
@@ -201,8 +205,16 @@ def run(lib, work, scope_all, days, max_sources, cap):
     out.append(f"1. Stray files: {len(stray)}")
     out += capped(stray, cap)
 
-    # 2 same-name copies
-    out.append("2. Same-name copies: not applicable (a folder on disk holds one file per name)")
+    # 2 version families (all topic files: a family can span files outside the scope)
+    families = {}
+    for f in topics:
+        key = index_tool.family_key(f)
+        if key:
+            families.setdefault(key, []).append(f)
+    groups = sorted(sorted(v) for v in families.values() if len(v) > 1)
+    out.append(f"2. Version families: {len(groups)} groups, {sum(len(g) - 1 for g in groups)} files beyond one each")
+    out += capped([" | ".join(g[:FAMILY_NAMES]) + (f" | ... ({len(g)} files)" if len(g) > FAMILY_NAMES else "")
+                   for g in groups], cap)
 
     # 3 Table E and entity pages
     ent_dir = os.path.join(root, names["entities_dir"])

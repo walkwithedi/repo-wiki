@@ -5,7 +5,7 @@ description: Files Office, PDF, mail, pictures and text into an evergreen Markdo
 
 # Knowledge base intake, archive, health check and init
 
-Version: 3.22.1
+Version: 3.23.1
 
 Read references/knowledge-workflow.md for task planning, evidence inventory, analysis,
 source appendices and derived-answer lineage. It extends source-grounded analysis
@@ -76,8 +76,8 @@ Many files: when the material is files or folders on disk and commands can run, 
 Batch scripts (full intake with Python, files on disk, uploads kept on disk or pasted text saved to a file): the mechanical work of Check 1 to step 4 for all items takes two calls, so do not run the per-step scripts below one item at a time.
 1. python3 scripts/prep.py scan-batch <file> [<file> ...] --library <root> --work <work> --start <n> --max-heading-len <Table D>. For each item it checks for a duplicate upload, converts (when convert is on) and cleans the body into <work>/body_<n>.md, reads the document date, lists the Table B wordings in the body, the Table E names and aliases it holds and the status-card lines naming them, and prints an outline; then a batch summary (duplicates, items to read as originals, pictures against the image limit). This is Check 1, step 2.1, the term search of 2.3, the hash part of step 4 and the two searches of references/convert.md.
 2. Judge each ready item from its card and only the parts of the body you need (step 1, 2.2, 2.3, step 3 for close-read items, the version relation of step 4). Write the confirmed term fixes and masks of an item to <work>/fixes_<n>.tsv and apply them at once (step 2.3).
-3. Write <work>/head_<n>.md for each item (metadata, section labels, key conclusions) and one <work>/decisions.json: [{"n": 1, "partition": "03", "topic": "...", "type": "...", "title": "...", "orig": "<source file name>", "source": "<original file, none for pasted text>", "same_version": false}, ...].
-4. python3 scripts/prep.py file-batch <work>/decisions.json --library <root> --work <work> --out <work>/out --backend <type> --max-len <Table D>. It checks every name first and writes nothing while any item needs a decision (too long, a name already in the index without same_version, two items with one name): settle each as step 4 says, fix decisions.json and run it again. Then it assembles every topic file into <work>/out and writes the updated file index there. This replaces step 1's meta.py name, step 4's index check, "Index and lists" and assemble.py below.
+3. Write <work>/head_<n>.md for each item (metadata, section labels, key conclusions) and one <work>/decisions.json: [{"n": 1, "partition": "03", "topic": "...", "type": "...", "title": "...", "orig": "<source file name>", "source": "<original file, none for pasted text>", "same_version": false, "distinct": false}, ...].
+4. python3 scripts/prep.py file-batch <work>/decisions.json --library <root> --work <work> --out <work>/out --backend <type> --max-len <Table D>. It checks every name first and writes nothing while any item needs a decision (too long, a name already in the index without same_version, a possible version family without same_version or distinct, also between items of the batch, two items with one name): settle each as step 4 says, fix decisions.json and run it again. Then it assembles every topic file into <work>/out and writes the updated file index there. This replaces step 1's meta.py name, step 4's index check, "Index and lists" and assemble.py below.
 Step 5, summary files, entity pages and the readme go on as below, into the same out folder.
 
 Conversion, before reading anything: when _kb.json convert.enabled is true (or the user asks for it in this request, and not when the user says not to convert this batch), convert the uploaded files with references/convert.md, which says which file to read for each item, when its outline is enough, and what to do with the pictures in them. Off, or without Python: read the originals as before.
@@ -152,7 +152,7 @@ The script does the mechanical checks; you make the call.
 
   python3 scripts/index_tool.py check <work>/<index name> --orig "<source file name>" --name "<proposed file name>" --file <source file>
 
-It reports whether the content hash is already in the index, whether the source name is (copy numbers and paths normalised; a hit says whether that row's hash matches, differs or is missing), and whether the proposed name is. Without Python: compare names by hand and skip the hash; note "no hash check".
+It reports whether the content hash is already in the index, whether the source name is (copy numbers and paths normalised; a hit says whether that row's hash matches, differs or is missing), whether the proposed name is, and the rows of its possible version family ("File name: FAMILY": same partition, topic and type, short titles that differ only by a trailing version marker, date or copy number; series items keep their dates). Without Python: compare names by hand and skip the hash; note "no hash check".
 
 Duplicate upload, in this order:
 - Content hash hit: identical content whatever the name; duplicate upload.
@@ -162,13 +162,14 @@ For a duplicate upload, stop for that item: no file, no index row; record the fa
 
 Then four fixed lines:
   Proposed file name:
-  Index hit: <row printed by the script, or: no hit>
+  Index hit: <row printed by the script (a file-name hit or the version family rows), or: no hit>
   Relation to existing: <new version of the same material / different material / not applicable>
   Version decision: <same-name new version / new material / rename to distinguish>
 
 - Same-name new version: the file name hits, and you can state the evidence that both describe one thing (same system or body, same document series, same policy or contract, source names in version order). Keep the name, update the source name on that index row, read the change log and add to it. No evidence: rename to distinguish.
 - New material: no file-name hit; add it.
 - Rename to distinguish: a hit, but different content or not enough evidence. Rename by the step 1 rules, file as new, and give old name, new name and reason in the delivery note.
+- Version family: no file-name hit, but family rows. The naming rule keeps one file per material (rule 6). With the evidence above that the item is the next version of one of them, use that file's name and treat it as a same-name new version (prep.py: its short title with --same-version; file-batch: that title and "same_version": true); the older version stays in git history. A series item (recurring material named per period) or different material: new material, confirmed with --distinct (file-batch: "distinct": true). prep.py stops with exit 3 until one is chosen. Two items of one file-batch that are versions of one material: keep one in the batch and drop the others (a later run files the next as a same-name new version), or mark the series items and different materials "distinct": true.
 - Recurring material is named per period and is always new material.
 - No date available and a file-name hit: always rename to distinguish.
 

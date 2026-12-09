@@ -418,6 +418,26 @@ class PackageCommitTest(Repo):
         self.assertIn("?? stray.md", git(self.a, "status", "--porcelain"))
         self.assertEqual(self.last(self.a, "%an"), "Zhang San")
 
+    def test_confirmed_preview_records_stage_times(self):
+        import argparse
+        import contextlib
+        import io
+        import package
+        out, work = os.path.join(self.d, "out"), os.path.join(self.d, "work")
+        write(os.path.join(out, "02_Health_Report_A.md"), "new\n")
+        write(os.path.join(out, "01_File-Index.md"), "index\n")
+        write(os.path.join(out, "README.txt"), "readme\n")
+        os.makedirs(work)
+        a = argparse.Namespace(out=out, library=self.a, plan=os.path.join(work, "plan.json"), max_name_len=0,
+                               run=None, in_place=True, confirmed=True, commit="入库：1 个文件",
+                               class_a_reviewed=False, event={})
+        with contextlib.redirect_stdout(io.StringIO()):
+            package.cmd_preview(a)
+        self.assertEqual(set(a.event["stages"]), {"entity_ms", "check_ms", "related_ms", "scan_ms", "plan_ms",
+                                                  "write_ms", "push_ms"})
+        self.assertTrue(all(isinstance(v, int) and v >= 0 for v in a.event["stages"].values()))
+        self.assertNotIn("check_errors", a.event)
+
     def test_commit_needs_in_place(self):
         out, work = os.path.join(self.d, "out"), os.path.join(self.d, "work")
         write(os.path.join(out, "01_File-Index.md"), "index\n")

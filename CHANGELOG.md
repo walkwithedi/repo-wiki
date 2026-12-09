@@ -2,6 +2,39 @@
 
 Releases follow the "Version:" line of the three SKILL.md files; merging a version change to main publishes v<version> (.github/workflows/release.yml).
 
+## 3.23.1
+
+kb-query and kb-note change only their version line, so the three skills keep one version.
+
+Mail person extraction
+- An address is evidence of a shifted recipient list only through the name it carries most often in the library: seen at least twice, more often than any other name, and person-like (a known surname that matches the address). When the most frequent name is not person-like, as with a shared mailbox, a less frequent personal name no longer stands in for it, and the address gives no evidence; two names seen equally often give none either.
+- When one line pairs an address with two names, only the pair that disagrees with the library is left out; the pair that agrees is still extracted.
+
+## 3.23.0
+
+Queries in a new session no longer wait for an index to be built, sources are ranked by how directly they answer, quick notes are always searched and answers open with the conclusion. Intake asks before filing what may be another version of a filed document, and the health check lists these version families.
+
+Querying
+- `KB_INDEX` has three settings. Unset or `auto`: an index already on the machine is used when it is usable (same structure version, covering at least nine in ten of the files to search) and refreshed incrementally; otherwise the files are searched directly and no cache is built, and the usage log records the index as `cold`. `1`: an index is built when there is none, as before. `0`: no index. `kbindex.py` adds `is_warm`, a read-only check that creates no folder or file.
+- `kbquery.py` gains `--all` (every keyword must appear in the same hit block), `--max-files` and `--max-chars` (they override the file and character windows of `--mode`; a file count below 0 or a character count below 1 exits with code 2), and query events record `all`, `max_files` and `max_chars`. SKILL.md and query-policy.md search only through `kbquery.py`, never `kbfind.py ask` directly.
+- Source files are ranked: secondary sources last; the rest by whether a hit block of the status card names the file (with or without its extension, by its complete name only, never by the beginning of a longer file name), then by the number of keyword groups matched (a file-name index line that names the file adds its keywords), keywords in the file name, keywords in the front matter, document date from newest (the first YYYY-MM-DD date field of the front matter; files without one come after) and the number of hit blocks. Files the status card names are marked "named in the status card", and a search with too many matching files suggests another keyword or `--all`.
+- The quick-notes folder is searched on every query, not only when the rest of the library has no match. Matching notes are listed after the summary files and before the source files, marked as not yet filed and not checked, at most 3 notes with at most 2 hit blocks each, at L1 as well. "no match in the library" refers to the summary and source files only. Connector backends search quick notes every time too.
+
+Answers
+- kb-query step 4, rule 12: the first sentence gives the conclusion, and a factual question gets the shortest complete form; background and analysis follow when the user asks. A length, format or structure the user asks for is followed and kept for similar answers in the same conversation. The sourced draft of knowledge-workflow.md is for analyses, reports and plans; direct questions are answered as in step 4.
+
+Intake
+- `index_tool.py` finds version families (`family_key`): files of one partition, topic and type whose short names are equal once trailing version marks, dates and copy numbers are removed. Recurring material (daily, weekly and monthly reports, minutes and the like) keeps its dates and forms no family; years, year-months and issue numbers are kept. `check` prints a "File name: FAMILY" line for the other members of a family.
+- `prep.py file` stops with exit code 3 at a version family when `--same-version` is not given, and lists the members. The next version of the same material takes that member's short name with `--same-version`; recurring material or a different document takes the new `--distinct` (not together with `--same-version`). `file-batch` checks the same, also between the items of one batch: two or more unmarked items of one family must be cut to one, and series items or different documents are marked `"distinct": true`. Placement decisions in the usage log record `family` and `distinct`.
+- When the output check of `package.py preview` fails, the usage log records `check_errors`, counted by kind (missing_index, missing_readme, empty_file, not_utf8, not_md, forbidden_file, repo_file, folder, entity, other) and never by file name. A stop for sensitive-data candidates records `class_a_candidates`, a count only. `stages` adds `entity_ms`, `check_ms`, `related_ms`, `scan_ms` and `plan_ms` beside `write_ms` and `push_ms`.
+
+Health check
+- Check 2 of `lint.py` becomes "Version families": the number of families and of extra files, and the file names of each family (up to 10). It reports only and changes nothing.
+
+Entities and quick notes
+- Entity pages are built from facts and relations grouped by entity instead of a pass over every fact for each entity; the output is unchanged.
+- kb-note task events record `result` (delivered or stopped) and `request`.
+
 ## 3.22.1
 
 kb-query and kb-note change only their version line, so the three skills keep one version.

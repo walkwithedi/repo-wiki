@@ -782,6 +782,28 @@ class QueryEventTests(unittest.TestCase):
         self.assertEqual(l1['index'], 'skipped')
         self.assertEqual(l1['sources_hit'], 0)
 
+    def test_query_flags_pass_through_and_are_logged(self):
+        for i in range(5):
+            self.write(f'示例项目_附件{i}.md', f'# 附件\n\n张三提交了附件{i}。\n')
+        self.commit_all()
+        out = self.run_query('--q', '张三', '--max-files', '7', '--max-chars', '30000', '--session', 's1')
+        self.assertEqual(out.returncode, 0, out.stderr)
+        ev = self.events()[-1]
+        self.assertEqual((ev['all'], ev['max_files'], ev['max_chars']), (False, 7, 30000))
+        self.assertEqual((ev['sources_hit'], ev['sources_shown']), (7, 7))
+        self.assertFalse(ev['truncated_files'])
+        out = self.run_query('--q', '张三', '--q', '排期', '--all', '--session', 's1')
+        self.assertEqual(out.returncode, 0, out.stderr)
+        self.assertIn('match: every keyword in one block', out.stdout)
+        ev = self.events()[-1]
+        self.assertEqual((ev['all'], ev['max_files'], ev['max_chars']), (True, None, None))
+        self.assertEqual(ev['sources_hit'], 1)
+        for bad in (('--max-files', '-1'), ('--max-chars', '0')):
+            p = self.run_query('--q', '张三', *bad)
+            self.assertEqual(p.returncode, 2)
+            self.assertIn('character budget positive', p.stderr)
+        self.assertFalse([e for e in self.events() if e.get('max_files') == -1 or e.get('max_chars') == 0])
+
     def test_ask_without_stats_unchanged(self):
         stats = {}
         self.assertEqual(kbfind.ask(self.root, ['张三']), kbfind.ask(self.root, ['张三'], stats=stats))
@@ -940,6 +962,42 @@ class ScriptEventTests(unittest.TestCase):
         self.assertNotEqual(r.returncode, 0)
         ev = self.last()
         self.assertEqual((ev['script'], ev['subcommand'], ev['exit_code']), ('package.py', 'preview', r.returncode))
+        self.assertEqual(ev['check_errors'], {'other': 1})
+        self.assertEqual(set(ev['stages']), {'entity_ms', 'check_ms'})
+
+    def test_package_preview_check_error_kinds(self):
+        out = self.base / 'out'
+        out.mkdir()
+        (out / '02_示例_纪要_空.md').write_text('\n', encoding='utf-8')
+        (out / 'notes.txt').write_text('x\n', encoding='utf-8')
+        (out / 'sub').mkdir()
+        r = self.run_script('kb-ingest', 'package.py', '--session', 's1', 'preview', out, '--library', self.root,
+                            '--plan', self.base / 'plan.json', '--in-place')
+        self.assertEqual(r.returncode, 3, r.stdout + r.stderr)
+        ev = self.last()
+        self.assertEqual(ev['check_errors'], {'missing_index': 1, 'missing_readme': 1, 'empty_file': 1,
+                                              'not_md': 1, 'folder': 1})
+        self.assertNotIn('空', json.dumps(ev, ensure_ascii=False))   # kinds only, no file names
+
+    def test_package_preview_class_a_stop_recorded(self):
+        raw = json.loads((self.root / '_kb.json').read_text(encoding='utf-8'))
+        raw['sensitivity'] = {'enabled': True, 'keep_last': 4}
+        (self.root / '_kb.json').write_text(json.dumps(raw, ensure_ascii=False), encoding='utf-8')
+        prefix = '6222' + '0' * 14
+        card = next(prefix + d for d in '0123456789' if kbconf.luhn_ok(prefix + d))
+        out = self.base / 'out'
+        out.mkdir()
+        (out / '02_示例_纪要_卡.md').write_text(f'卡 {card}\n', encoding='utf-8')
+        (out / '01_索引.md').write_text('索引\n', encoding='utf-8')
+        (out / 'README.txt').write_text('说明\n', encoding='utf-8')
+        r = self.run_script('kb-ingest', 'package.py', '--session', 's1', 'preview', out, '--library', self.root,
+                            '--plan', self.base / 'plan.json', '--in-place')
+        self.assertEqual(r.returncode, 3, r.stdout + r.stderr)
+        ev = self.last()
+        self.assertEqual(ev['class_a_candidates'], 1)
+        self.assertNotIn('check_errors', ev)
+        self.assertIn('scan_ms', ev['stages'])
+        self.assertNotIn(card, json.dumps(ev, ensure_ascii=False))   # a count only, never the value
 
     def test_package_deliver_finds_library_from_plan(self):
         plan = self.base / 'plan.json'
@@ -1009,12 +1067,16 @@ class ScriptEventTests(unittest.TestCase):
             {'n': 1, 'partition': '02', 'topic': 't', 'type': 'x', 'title': 'y', 'orig': 'a.docx'},
             {'n': 2, 'partition': '02', 'topic': 't', 'type': 'x', 'title': 'z', 'orig': 'b.docx',
              'same_version': True}]), encoding='utf-8')
-        (self.root / '01_索引.md').write_text('| 文件 | 原始文件名 |\n|---|---|\n', encoding='utf-8')
+        (self.root / '01_索引.md').write_text('| 文件 | 原始文件名 |\n|---|---|\n| 02_t_x_y-V1.md | old.docx |\n',
+                                             encoding='utf-8')
+        for k in ('head', 'body'):
+            (self.work / f'{k}_1.md').write_text('x\n', encoding='utf-8')
         r = self.run_script('kb-ingest', 'prep.py', '--session', 's1', 'file-batch', decisions, '--library', self.root,
                             '--work', self.work, '--out', self.work / 'out')
-        self.assertEqual(r.returncode, 3, r.stdout + r.stderr)   # head and body files missing: decide again
+        self.assertEqual(r.returncode, 3, r.stdout + r.stderr)   # a version family; head and body of 2 missing
+        self.assertIn('item 1: 02_t_x_y.md may be a new version of an indexed file', r.stdout)
         ev = self.last()
-        self.assertEqual(ev['decisions'], {'new': 1, 'same_version': 1})
+        self.assertEqual(ev['decisions'], {'new': 1, 'same_version': 1, 'family': 1, 'distinct': 0})
         self.assertEqual(ev['partitions'], {'02': 2})
         self.assertEqual(ev['problems'], 2)
 

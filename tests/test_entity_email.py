@@ -76,6 +76,36 @@ class EmailSourceTests(unittest.TestCase):
         named = {c['name'] for c in entity_email.extract(text, seen)[0]}
         self.assertEqual(named, {'李四'})
 
+    def test_a_less_frequent_personal_name_does_not_stand_in_for_a_shared_label(self):
+        from collections import Counter
+        seen = {'li-office@example.com': Counter({'示例公邮': 9, '李四': 2}),
+                'zhang-office@example.com': Counter({'示例公邮': 7, '张三': 2}),
+                'chenyi@example.com': Counter({'陈一': 6})}
+        text = ('| 收件人 | 示例公邮 <li-office@example.com>, 示例公邮 <zhang-office@example.com>, '
+                '陈一 <chenyi@example.com> |\n')
+        self.assertIsNone(entity_email.expected_name('li-office@example.com', seen))
+        self.assertFalse(entity_email.misaligned(text, seen))
+        named = {c['name'] for c in entity_email.extract(text, seen)[0]}
+        self.assertEqual(named, {'陈一'})
+
+    def test_tied_names_give_no_expected_name(self):
+        from collections import Counter
+        seen = {'chenyi@example.com': Counter({'陈一': 3, '陈壹': 3}),
+                'lisi@example.com': Counter({'李四': 2, '李思': 2})}
+        self.assertIsNone(entity_email.expected_name('chenyi@example.com', seen))
+        text = '| 收件人 | 陈壹 <chenyi@example.com>, 李思 <lisi@example.com> |\n'
+        self.assertFalse(entity_email.misaligned(text, seen))
+
+    def test_only_the_disagreeing_name_of_an_address_is_left_out(self):
+        from collections import Counter
+        seen = {'chenyi@example.com': Counter({'陈一': 8})}
+        for text in ('| 收件人 | 陈一 <chenyi@example.com>, 陈壹 <chenyi@example.com> |\n',
+                     '| 收件人 | 陈壹 <chenyi@example.com>, 陈一 <chenyi@example.com> |\n'):
+            with self.subTest(text=text):
+                self.assertFalse(entity_email.misaligned(text, seen))
+                named = {c['name'] for c in entity_email.extract(text, seen)[0]}
+                self.assertEqual(named, {'陈一'})
+
 
 class EmailOnlyWorkflowTests(unittest.TestCase):
     def setUp(self):

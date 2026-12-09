@@ -114,12 +114,18 @@ def main():
     ap.add_argument('--include-secondary', action='store_true',
                     help='rank secondary sources (_kb.json query.secondary) like any other file')
     ap.add_argument('--manifest', help='private candidate navigation JSON outside the library')
+    ap.add_argument('--all', action='store_true', help='a block must hold a wording of every keyword (narrows)')
+    ap.add_argument('--max-files', type=int, help='source files shown with their blocks (default: by --mode)')
+    ap.add_argument('--max-chars', type=int, help='output character budget (default: by --mode)')
     a = ap.parse_args(); kbconf.setup_logging(a.log_level)
+    if (a.max_files is not None and a.max_files < 0) or (a.max_chars is not None and a.max_chars < 1):
+        ap.error('file budget must be nonnegative and character budget positive; expand when evidence is incomplete')
     kbusage.flush_background(a.root)
     try:
         # exit_code in the event is the code main returns: timed reads it from SystemExit
         with kbusage.timed(a.root, 'kbquery.py', session=a.session, event='query', mode=a.mode, latest=a.latest,
-                           entities=a.entities, q=list(a.q)) as event:
+                           entities=a.entities, all=a.all, max_files=a.max_files, max_chars=a.max_chars,
+                           q=list(a.q)) as event:
             code = query(a, event)
             if code:
                 raise SystemExit(code)
@@ -155,9 +161,11 @@ def query(a, event):
                         print('Entity index unavailable; continuing original-file search')
         windows = {'L1': (1, 4000), 'L2': (5, 12000), 'L3': (10, 24000), 'L4': (5, 16000)}
         files, chars = windows[a.mode]
+        files = files if a.max_files is None else a.max_files
+        chars = chars if a.max_chars is None else a.max_chars
         stats = {}
         try:
-            print(kbfind.ask(a.root, a.q, entities=a.entities, max_files=files, budget=chars, mode=a.mode,
+            print(kbfind.ask(a.root, a.q, need_all=a.all, entities=a.entities, max_files=files, budget=chars, mode=a.mode,
                              diagnostic=a.diagnostic, manifest=a.manifest, stats=stats,
                              include_secondary=a.include_secondary))
         finally:

@@ -13,7 +13,9 @@ Source hash: SHA-256 of every byte of the uploaded source file, first 16 hex dig
 Subcommands:
   hash   SOURCE                                           print the source hash
   check  INDEX --orig SOURCE_NAME [--name PROPOSED] [--file SOURCE]
-                                                          duplicate-upload, content-hash and same-name checks
+                                                          duplicate-upload, content-hash and same-name checks;
+                                                          with --name also its possible version family
+                                                          ("File name: FAMILY" rows, see family_key)
   add    INDEX --name FILE --orig SOURCE_NAME [--file SOURCE]      append a row (in place)
   update INDEX --name FILE --orig NEW_SOURCE_NAME [--file SOURCE]  update source name and hash (in place)
   write  INDEX --out PATH --date YYYY-MM-DD               sort rows, update entry count and date
@@ -37,8 +39,33 @@ SEP_RE = re.compile(r"\|?[\s:\-|｜]+\|?")
 NAME_HEADERS = {"file name", "file", "name", "文件名"}
 ORIG_HEADER_WORDS = ("source", "original", "原始文件名")
 HASH_HEADERS = {"en": "Source hash", "zh": "原文哈希"}
+FAMILY_SHOWN = 10  # family rows printed by check
 COUNT_RE = re.compile(r"^(\s*(?:当前|Current\s+)?(?:条目数|Entries)\s*[：:]\s*)\d+(.*)$", re.I)
 DATE_RE = re.compile(r"^(\s*(?:最后更新|Last updated)[^：:]*[：:]\s*)\S+(.*)$", re.I)
+
+# Version families. The naming rule files a new version of the same material under the same file name
+# (git keeps the old one), so files that differ only in a trailing version marker, date or copy number
+# are most likely versions filed side by side. A year, a month (YYYYMM), an issue number and any other
+# words stay part of the title; in a series (daily or weekly reports, minutes, briefings, progress
+# reports, logs) the date names the issue and stays too.
+_CN_NUM = "0-9一二三四五六七八九十"
+VERSION_MARKS = (r"[vV]\d+(?:\.\d+)*|版本\d+(?:\.\d+)*|第[" + _CN_NUM + r"]+[版稿]"
+                 r"|修订版|修改版|修改稿|修订稿|初稿|终稿|终版|最终版|定稿|草稿|正式版|征求意见稿|送审稿|更新版"
+                 r"|(?i:draft|final|revised)"
+                 r"|[(（]\d{1,2}[)）]|副本|(?i:copy)")
+DATE_MARKS = (r"(?:19|20)\d{2}(?:0[1-9]|1[0-2])(?:0[1-9]|[12]\d|3[01])"                      # YYYYMMDD
+              r"|(?!(?:19|20)\d{2}(?:0[1-9]|1[0-2])(?!\d))\d{2}(?:0[1-9]|1[0-2])(?:0[1-9]|[12]\d|3[01])"  # YYMMDD
+              r"|(?:0[1-9]|1[0-2])(?:0[1-9]|[12]\d|3[01])")                                 # MMDD
+
+
+def _tail(marks):
+    return re.compile(r"(?:[\s._\-—–]*[(（\[【]?(?:" + marks + r")[)）\]】]?)+$")
+
+
+FAMILY_TAIL = _tail(VERSION_MARKS + "|" + DATE_MARKS)
+SERIES_TAIL = _tail(VERSION_MARKS)
+SERIES_RE = re.compile(r"日报|周报|月报|季报|年报|简报|例会|周会|晨会|纪要|进展|日志"
+                       r"|\b(?:daily|weekly|monthly|minutes|briefing|newsletter|progress|log)\b", re.IGNORECASE)
 
 
 def split_cells(line):
@@ -125,6 +152,19 @@ def norm_orig(s):
     return (stem2 + ext.lower()).strip()
 
 
+def family_key(name):
+    """(partition, topic, type, short title without trailing version markers, dates and copy numbers),
+    or None for a name not shaped <partition>_<topic>_<type>_<short title>.md. Equal keys: one family."""
+    stem = name[:-3] if name.lower().endswith(".md") else name
+    parts = stem.split("_", 3)
+    if len(parts) < 4 or not all(parts):
+        return None
+    short = parts[3]
+    series = bool(SERIES_RE.search(parts[2]) or SERIES_RE.search(short))
+    base = (SERIES_TAIL if series else FAMILY_TAIL).sub("", short) or short
+    return (parts[0], parts[1].casefold(), parts[2].casefold(), base.casefold())
+
+
 def guard_library(path, allow):
     """The index in a library root is changed only by delivery, never by these commands."""
     root = os.path.dirname(os.path.abspath(path))
@@ -181,6 +221,14 @@ def cmd_check(a):
                 print(f"File name: HIT  line {r[0]+1}  {lines[r[0]].strip()}")
         else:
             print("File name: no hit")
+        key = family_key(a.name)
+        family = [r for r in rows if key and r[1] != a.name and family_key(r[1]) == key]
+        for r in family[:FAMILY_SHOWN]:
+            print(f"File name: FAMILY  line {r[0]+1}  {lines[r[0]].strip()}")
+        if len(family) > FAMILY_SHOWN:
+            print(f"File name: FAMILY  and {len(family) - FAMILY_SHOWN} more in the index")
+        if family:
+            log.info("possible version family of %s: %d files", a.name, len(family))
         near = [r[1] for r in rows if r[1] != a.name and r[1].rsplit("_", 1)[0] == a.name.rsplit("_", 1)[0]]
         if near:
             log.info("same partition/topic/type already holds %d files: %s", len(near), near[:10])

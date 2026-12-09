@@ -69,6 +69,31 @@ import kbusage  # noqa: E402
 
 log = logging.getLogger("package")
 REPO_FILES = {"README.md", "CLAUDE.md", "AGENTS.md"}  # GitHub backend: never knowledge files
+# The usage log keeps only the kind of each output-check error, never its file name.
+CHECK_ERROR_KINDS = (
+    ("missing_index", re.compile(r"^missing .+ \(every run rewrites it\)$")),
+    ("missing_readme", re.compile(r"^missing ")),
+    ("empty_file", re.compile(r"^empty file: ")),
+    ("not_utf8", re.compile(r"^not UTF-8: ")),
+    ("not_md", re.compile(r"^only \.md files and ")),
+    ("forbidden_file", re.compile(r"^file that must not be delivered: ")),
+    ("repo_file", re.compile(r"^repository file must not be delivered: ")),
+    ("folder", re.compile(r"^folder not allowed|must not contain folders: |\(originals\) is delivered only")),
+    ("entity", re.compile(r"record|entity", re.I)),
+)
+
+
+def error_kinds(errors):
+    """{kind: count} of output-check errors (CHECK_ERROR_KINDS, else other)."""
+    out = {}
+    for e in errors:
+        kind = next((k for k, rx in CHECK_ERROR_KINDS if rx.search(e)), "other")
+        out[kind] = out.get(kind, 0) + 1
+    return out
+
+
+def ms_since(start):
+    return int((time.perf_counter() - start) * 1000)
 
 
 def check_output(out, names, max_len, allow_sources=False):
@@ -151,18 +176,29 @@ def load_names(lib):
 
 
 def cmd_preview(a):
+    """Check the output and write the plan. The usage event gets the stage times (entity_ms, check_ms,
+    related_ms, scan_ms, plan_ms; delivery adds write_ms and push_ms), the kinds of the errors when the
+    check fails (check_errors) and the number of class-A candidates when the scan stops it (class_a_candidates)."""
+    event = getattr(a, "event", None)
+    event = {} if event is None else event
+    stages = event.setdefault("stages", {})
     cfg = load_names(a.library)
     names = cfg["names"]
     root = os.path.dirname(cfg["_path"])
+    started = time.perf_counter()
     if a.in_place:
         try:
             entity_intake.prepare_output(root, a.out)
         except (ValueError, KeyError, OSError, TypeError):
             # Raw files remain in out; do not lose originals on extraction failure.
+            stages["entity_ms"] = ms_since(started)
+            event["check_errors"] = {"entity": 1}
             print('Entity integration failed; original output preserved. Repair extraction or queue it for retry.')
             sys.exit(3)
+    stages["entity_ms"] = ms_since(started)
+    started = time.perf_counter()
     files, errors = check_output(a.out, names, a.max_name_len, allow_sources=not a.in_place)
-    getattr(a, "event", {})["files"] = len(files)
+    event["files"] = len(files)
     if a.in_place:  # repository files belong to the repository, never to an intake
         errors += [f"repository file must not be delivered: {r}" for r, _ in files
                    if r in REPO_FILES or os.path.basename(r).startswith(".")]
@@ -176,13 +212,18 @@ def cmd_preview(a):
                     errors.append('entity record disagrees with authoritative state')
         except (ValueError, OSError, KeyError, TypeError):
             errors.append('entity record validation failed')
+    stages["check_ms"] = ms_since(started)
     for e in errors:
         print(f"Error: {e}")
     if errors:
+        event["check_errors"] = error_kinds(errors)
         print("Result: check failed, nothing planned")
         sys.exit(3)
+    started = time.perf_counter()
     if a.in_place and cfg.get("metadata", "yaml") == "yaml":
         files = with_related_lists(root, cfg, files, os.path.dirname(os.path.abspath(a.plan)))
+    stages["related_ms"] = ms_since(started)
+    started = time.perf_counter()
     sens = cfg.get("sensitivity") or {}
     if sens.get("enabled") and not a.class_a_reviewed:
         hits = kbconf.scan_files([p for _, p in files], int(sens.get("keep_last", 4)))
@@ -193,7 +234,11 @@ def cmd_preview(a):
             print(f"Result: {len(hits)} class-A candidate(s), nothing planned. Mask them in the output and preview "
                   "again; when the user confirmed each one is not class-A data (an order or serial number), "
                   "preview again with --class-a-reviewed and name them in the delivery note.")
+            stages["scan_ms"] = ms_since(started)
+            event["class_a_candidates"] = len(hits)   # a count only: never the values or file names
             sys.exit(3)
+    stages["scan_ms"] = ms_since(started)
+    started = time.perf_counter()
     stamp0 = kbconf.now(cfg["timezone"]).replace(microsecond=0)
     run = load_run(a.run, cfg["timezone"])
     if run and not os.path.isfile(a.run):
@@ -244,7 +289,7 @@ def cmd_preview(a):
     new = [i for i in items if not i["exists"]]
     upd = [i for i in items if i["exists"] and not i.get("replace")]
     again_items = [i for i in items if i.get("replace")]
-    getattr(a, "event", {}).update(plan_counts(items))
+    event.update(plan_counts(items))
     print("=== Preview ===")
     print(f"Library: {plan['library']} ({root})")
     print(f"New files: {len(new)}")
@@ -263,10 +308,11 @@ def cmd_preview(a):
         print(f"Updated again in this run (its copy from before the run is archived already): {len(again_items)}")
         for i in again_items:
             print(f"  = {i['rel']}")
+    stages["plan_ms"] = ms_since(started)  # the plan and the preview lines (line counts included)
     if a.confirmed:  # a batch or fast run confirmed at its start: deliver now, in the same call
         print(f"Plan written to {a.plan}. Confirmed at the start of the run: delivering.")
         print()
-        finish(a.plan, a.commit, a.class_a_reviewed, getattr(a, "event", {}))
+        finish(a.plan, a.commit, a.class_a_reviewed, event)
         return
     print(f"Plan written to {a.plan}. Nothing has changed yet.")
 
@@ -395,8 +441,8 @@ def finish(plan_path, title, class_a_reviewed, event=None):
     event = {} if event is None else event
     started = time.perf_counter()
     fail, log_path, written, plan = deliver(plan_path)
-    event.update(files=len(written) + fail, ok=len(written), failed=fail,
-                 stages={"write_ms": int((time.perf_counter() - started) * 1000)})
+    event.update(files=len(written) + fail, ok=len(written), failed=fail)
+    event.setdefault("stages", {})["write_ms"] = ms_since(started)
     if isinstance(plan, dict) and isinstance(plan.get("items"), list):
         event.update(plan_counts(plan["items"]))
     if fail:
@@ -417,7 +463,7 @@ def finish(plan_path, title, class_a_reviewed, event=None):
     print()
     pushed = time.perf_counter()
     p = subprocess.run(cmd, stdout=subprocess.PIPE, text=True, encoding="utf-8", errors="replace")
-    event["stages"]["push_ms"] = int((time.perf_counter() - pushed) * 1000)
+    event["stages"]["push_ms"] = ms_since(pushed)
     print(p.stdout.rstrip("\n"))
     if p.returncode:
         kind = re.search(r"^push failure kind: (\w+)$", p.stdout or "", re.M)

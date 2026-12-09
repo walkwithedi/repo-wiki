@@ -11,10 +11,11 @@ Rules:
 - When a common surname is known, the address must start with its romanisation.
 - Sources whose header pairs disagree with the pairing found in the rest of the library
   (a name followed by the next person's address) are skipped and keep their task. Only
-  person-like pairings count as evidence: the name most often seen for the address must
-  carry a known surname that matches the address, so shared mailboxes with several labels
-  never mark a source as shifted. A single disagreeing pair in an accepted source is left
-  out of its candidates.
+  person-like pairings count as evidence: the name most often seen for the address (at least
+  twice, and more often than any other name) must carry a known surname that matches the
+  address, so shared mailboxes with several labels never mark a source as shifted. A single
+  disagreeing pair in an accepted source is left out of its candidates; a pair of the same
+  address with the library's name still counts.
 - Labelled contacts and signature lines without an address become name-only candidates,
   which stay pending for review.
 Logs carry counts only, never names, addresses or excerpts.
@@ -92,13 +93,14 @@ def person_like(name, address):
 
 
 def expected_name(address, seen):
-    """The person-like name seen at least twice for an address, most frequent first; None otherwise."""
-    for name, count in (seen.get(address) or Counter()).most_common():
-        if count < 2:
-            return None
-        if person_like(name, address):
-            return name
-    return None
+    """The name most often seen for an address, when it is seen at least twice, no other name is
+    seen as often and it is person-like; None otherwise. A less frequent name never stands in for
+    a most frequent one that is not person-like (a shared mailbox label)."""
+    top = (seen.get(address) or Counter()).most_common(2)
+    if not top or top[0][1] < 2 or (len(top) > 1 and top[1][1] == top[0][1]):
+        return None
+    name = top[0][0]
+    return name if person_like(name, address) else None
 
 
 def contradictions(text, seen):
@@ -118,7 +120,7 @@ def misaligned(text, seen, threshold=2):
 
 def extract(text, seen=None):
     candidates, facts = {}, []
-    rejected = {(n, a) for n, _, a in contradictions(text, seen)} if seen else set()
+    rejected = set(contradictions(text, seen)) if seen else set()   # (line, name, address)
 
     def by_name(name):
         keys = [k for k, c in candidates.items() if c['name'] == name]
@@ -128,7 +130,7 @@ def extract(text, seen=None):
 
     for number, name, address in pairs(text):
         key = 'email:' + address
-        if key in candidates or not plausible(name, address) or (number, address) in rejected:
+        if key in candidates or not plausible(name, address) or (number, name, address) in rejected:
             continue
         candidates[key] = {'key': key, 'name': name, 'type': 'person',
                            'verified_identifiers': {'email': address}, 'identity_evidence': f'line:{number}'}

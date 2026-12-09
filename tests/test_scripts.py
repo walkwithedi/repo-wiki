@@ -291,6 +291,40 @@ class IndexTest(Tmp):
         self.assertEqual(read(idx), read(self.idx))
         run("index_tool.py", "add", idx, "--name", "02_X.md", "--orig", "x", "--in-library")
 
+    def test_family_key_groups_versions_not_series(self):
+        import index_tool
+        same = [("05_Ops_plan_Budget-V2.md", "05_Ops_plan_Budget.md"),
+                ("05_Ops_plan_Budget v2.1.md", "05_Ops_plan_Budget-初稿.md"),
+                ("05_Ops_plan_Budget-20261209.md", "05_Ops_plan_Budget-20261101.md"),
+                ("05_Ops_plan_Budget1209.md", "05_Ops_plan_Budget（定稿）.md"),
+                ("05_Ops_plan_Budget(1).md", "05_Ops_plan_Budget-final.md"),
+                ("05_Ops_minutes_Review-0429-V2.md", "05_Ops_minutes_Review-0429.md")]
+        apart = [("05_Ops_plan_Budget2026.md", "05_Ops_plan_Budget2025.md"),        # years
+                 ("05_Ops_plan_Budget202611.md", "05_Ops_plan_Budget202612.md"),    # months
+                 ("05_Ops_plan_Budget第3期.md", "05_Ops_plan_Budget第4期.md"),      # issues
+                 ("05_Ops_report_日报20261102.md", "05_Ops_report_日报20261103.md"),  # a series: the date names it
+                 ("05_Ops_minutes_Review-0429.md", "05_Ops_minutes_Review-0508.md"),
+                 ("05_Ops_plan_Annex-1.md", "05_Ops_plan_Annex-2.md"),
+                 ("05_Ops_plan_Budget-V2.md", "06_Ops_plan_Budget.md"),
+                 ("05_Ops_plan_Budget-V2.md", "05_Ops_memo_Budget.md")]
+        for a, b in same:
+            self.assertEqual(index_tool.family_key(a), index_tool.family_key(b), (a, b))
+        for a, b in apart:
+            self.assertNotEqual(index_tool.family_key(a), index_tool.family_key(b), (a, b))
+        self.assertIsNone(index_tool.family_key("README.md"))
+
+    def test_check_lists_version_family(self):
+        run("index_tool.py", "add", self.idx, "--name", "02_Health_Report_A-V1.md", "--orig", "a1.pdf")
+        run("index_tool.py", "add", self.idx, "--name", "02_Health_Report_A-20260101.md", "--orig", "a2.pdf")
+        out = run("index_tool.py", "check", self.idx, "--orig", "a3.pdf", "--name", "02_Health_Report_A-V2.md").stdout
+        self.assertIn("File name: no hit", out)
+        self.assertIn("File name: FAMILY  line 8  | 02_Health_Report_A.md | a.pdf |", out)
+        self.assertIn("File name: FAMILY  line 9  | 02_Health_Report_A-V1.md | a1.pdf |", out)
+        self.assertEqual(out.count("File name: FAMILY"), 3)
+        out = run("index_tool.py", "check", self.idx, "--orig", "a.pdf", "--name", "02_Health_Report_A.md").stdout
+        self.assertIn("File name: HIT", out)
+        self.assertEqual(out.count("File name: FAMILY"), 2)  # the other members, not the file itself
+
     def test_empty_index(self):
         idx = self.p("empty.md")
         write(idx, "Entries: 0\nLast updated: 2026-01-01\n\n| File name | Source file name | Source hash |\n| --- | --- | --- |\n")
@@ -905,6 +939,19 @@ def kbfind(*args):
     return p.stdout
 
 
+def kbfind_module():
+    """The kbfind module of the skill copy that QUERY runs, for its stats."""
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("kbfind_skill", QUERY)
+    mod = importlib.util.module_from_spec(spec)
+    sys.path.insert(0, os.path.dirname(QUERY))
+    try:
+        spec.loader.exec_module(mod)
+    finally:
+        sys.path.remove(os.path.dirname(QUERY))
+    return mod
+
+
 class KbFindTest(Tmp):
     def setUp(self):
         super().setUp()
@@ -1165,6 +1212,68 @@ class PrepBatchTest(Tmp):
         self.assertNotIn("Consolidation", " ".join(os.listdir(out)))
         self.assertEqual(read(os.path.join(self.lib, "01_File-Index.md")).count("|"), 3)  # the library is untouched
 
+    def test_file_version_family_needs_a_decision(self):
+        write(os.path.join(self.lib, "01_File-Index.md"), "# File index\n\nFile name | Source file\n--- | ---\n"
+              "02_Ops_memo_Old.md | old.docx\n02_Ops_plan_Budget-V1.md | budget.docx\n")
+        for n in (1, 2, 3):
+            write(os.path.join(self.work, f"head_{n}.md"), "Date: 2026-10-01\n")
+            write(os.path.join(self.work, f"body_{n}.md"), "Budget figures.\n")
+        args = ["--library", self.lib, "--work", self.work, "--partition", "02", "--topic", "Ops", "--type", "plan"]
+        p = run("prep.py", "file", "--n", "1", *args, "--title", "Budget-V2", "--orig", "budget-v2.docx", check=False)
+        self.assertEqual(p.returncode, 3)
+        self.assertIn("File name: FAMILY  line 6  02_Ops_plan_Budget-V1.md | budget.docx", p.stdout)
+        self.assertIn("decide (step 4, version family)", p.stdout)
+        self.assertFalse(os.path.exists(os.path.join(self.work, "out_1")))
+        # the next version keeps the indexed name
+        p = run("prep.py", "file", "--n", "1", *args, "--title", "Budget-V1", "--orig", "budget-v2.docx",
+                "--same-version")
+        self.assertIn("ready:", p.stdout)
+        # a series item or different material is filed apart
+        p = run("prep.py", "file", "--n", "2", *args, "--title", "Budget-20261001", "--orig", "b2.docx", "--distinct")
+        self.assertIn("ready:", p.stdout)
+        self.assertTrue(os.path.isfile(os.path.join(self.work, "out_2", "02_Ops_plan_Budget-20261001.md")))
+        p = run("prep.py", "file", "--n", "3", *args, "--title", "Budget-V3", "--orig", "b3.docx",
+                "--same-version", "--distinct", check=False)
+        self.assertEqual(p.returncode, 2)
+
+    def test_file_batch_version_family(self):
+        run("prep.py", "scan-batch", os.path.join(self.src, "a.md"), "--library", self.lib, "--work", self.work)
+        write(os.path.join(self.work, "head_1.md"), "Date: 2026-10-01\n")
+        items = [{"n": 1, "partition": "02", "topic": "Ops", "type": "memo", "title": "Old-20261001", "orig": "a.md"}]
+        write(self.p("d.json"), json.dumps(items))
+        p = run("prep.py", "file-batch", self.p("d.json"), "--library", self.lib, "--work", self.work,
+                "--out", self.p("o"), check=False)
+        self.assertEqual(p.returncode, 3)
+        self.assertIn("item 1: 02_Ops_memo_Old-20261001.md may be a new version of an indexed file "
+                      "(02_Ops_memo_Old.md | old.docx)", p.stdout)
+        self.assertFalse(os.path.exists(self.p("o")))
+        items[0]["distinct"] = True
+        write(self.p("d.json"), json.dumps(items))
+        p = run("prep.py", "file-batch", self.p("d.json"), "--library", self.lib, "--work", self.work, "--out", self.p("o"))
+        self.assertIn("+ 02_Ops_memo_Old-20261001.md (from a.md)", p.stdout)
+
+    def test_file_batch_version_family_within_the_batch(self):
+        run("prep.py", "scan-batch", os.path.join(self.src, "a.md"), os.path.join(self.src, "b.txt"),
+            "--library", self.lib, "--work", self.work)
+        for n in (1, 2):
+            write(os.path.join(self.work, f"head_{n}.md"), "Date: 2026-10-01\n")
+        items = [{"n": n, "partition": "02", "topic": "Ops", "type": "memo", "title": f"Plan-V{n}", "orig": f"{n}.md"}
+                 for n in (1, 2)]
+        write(self.p("d.json"), json.dumps(items))
+        p = run("prep.py", "file-batch", self.p("d.json"), "--library", self.lib, "--work", self.work,
+                "--out", self.p("o"), check=False)
+        self.assertEqual(p.returncode, 3)
+        self.assertIn("item 1: 02_Ops_memo_Plan-V1.md may be a version of the same material as item 2 "
+                      "(02_Ops_memo_Plan-V2.md)", p.stdout)
+        self.assertIn("item 2: 02_Ops_memo_Plan-V2.md may be a version of the same material as item 1 "
+                      "(02_Ops_memo_Plan-V1.md)", p.stdout)
+        self.assertFalse(os.path.exists(self.p("o")))
+        items[0]["distinct"] = True   # one declared a different material: the other stands alone
+        write(self.p("d.json"), json.dumps(items))
+        p = run("prep.py", "file-batch", self.p("d.json"), "--library", self.lib, "--work", self.work, "--out", self.p("o"))
+        self.assertIn("+ 02_Ops_memo_Plan-V1.md", p.stdout)
+        self.assertIn("+ 02_Ops_memo_Plan-V2.md", p.stdout)
+
     def test_file_batch_same_name_twice(self):
         run("prep.py", "scan-batch", os.path.join(self.src, "a.md"), os.path.join(self.src, "b.txt"),
             "--library", self.lib, "--work", self.work)
@@ -1227,13 +1336,13 @@ class KbAskTest(Tmp):
         self.assertIn("== source files | 3 searched | 2 with hits", out)
         # the file the status card names comes first, though the other has more hits
         self.assertLess(out.index("= 05_Ops_minutes_Kickoff.md"), out.index("= 05_Ops_memo_Other.md"))
-        self.assertIn("named in the status card or index", out)
+        self.assertIn("= 05_Ops_minutes_Kickoff.md | 1 blocks | 8 lines | named in the status card\n", out)
         self.assertNotIn("Unrelated", out)  # "PA" is not found inside "Payments"
         self.assertNotIn("README", out)
         self.assertIn("entity pages for these keywords: Entities/Project Atlas.md", out)
-        self.assertNotIn("quick notes", out)
+        self.assertIn("== quick notes (not yet filed, unconfirmed) | 0 with hits", out)
 
-    def test_ask_old_form_all_and_notes_fallback(self):
+    def test_ask_old_form_all_and_notes(self):
         out = kbfind("ask", self.lib, "--q", "Atlass")
         self.assertIn("keyword 1: Atlass | Atlas | Project Atlas | PA  [added: Atlas (standard form, Table B); "
                       "Project Atlas (Table E: Project Atlas)", out)  # the standard form brings its aliases
@@ -1241,9 +1350,33 @@ class KbAskTest(Tmp):
         out = kbfind("ask", self.lib, "--q", "Atlas", "--q", "budget", "--all")
         self.assertIn("== source files | 3 searched | 0 with hits", out)
         out = kbfind("ask", self.lib, "--q", "zebra")
-        self.assertIn("== quick notes (nothing in the library itself) | 1 with hits", out)
-        self.assertIn("Quick-Notes/20261001-0900_note.md (quick note, not yet filed)", out)
-        self.assertIn("no match in the library", out)
+        self.assertIn("== quick notes (not yet filed, unconfirmed) | 1 with hits", out)
+        self.assertIn("= Quick-Notes/20261001-0900_note.md | 1 blocks | 3 lines\n-- lines 1-2", out)
+        self.assertIn("Zebra crossing idea", out)
+        self.assertIn("no match in the library (only in the quick notes above)", out)
+
+    def test_ask_searches_notes_alongside_the_library(self):
+        # a note is searched even when the library itself has hits; filed notes in a subfolder are not
+        write(os.path.join(self.lib, "Quick-Notes", "20261002-0900_atlas.md"), "Atlas moved to June.\n")
+        write(os.path.join(self.lib, "Quick-Notes", "Filed", "20260901-0900_old.md"), "Atlas filed note.\n")
+        stats = {}
+        out = kbfind_module().ask(self.lib, ["Atlas"], stats=stats)
+        self.assertIn("== quick notes (not yet filed, unconfirmed) | 1 with hits", out)
+        self.assertIn("= Quick-Notes/20261002-0900_atlas.md | 1 blocks", out)
+        self.assertNotIn("Atlas filed note", out)
+        self.assertLess(out.index("== quick notes"), out.index("== source files"))
+        self.assertLess(out.index("== status_card"), out.index("== quick notes"))
+        self.assertEqual(stats["notes_hits"], 1)
+        self.assertNotIn("no match in the library", out)
+        # the summary window (L1) shows the notes too
+        self.assertIn("Atlas moved to June.", kbfind("ask", self.lib, "--q", "Atlas", "--mode", "L1"))
+        # at most three notes with blocks, newest first; the rest by name
+        for k in range(4):
+            write(os.path.join(self.lib, "Quick-Notes", f"2026110{k}-0900_n.md"), "Atlas again.\n")
+        out = kbfind("ask", self.lib, "--q", "Atlas")
+        self.assertIn("| 5 with hits", out)
+        self.assertLess(out.index("= Quick-Notes/20261103-0900_n.md"), out.index("= Quick-Notes/20261101-0900_n.md"))
+        self.assertIn("also in the quick notes: 20261100-0900_n.md, 20261002-0900_atlas.md", out)
 
     def test_ask_output_cap(self):
         out = kbfind("ask", self.lib, "--q", "Atlas", "--max-chars", "400")
@@ -1267,6 +1400,60 @@ class KbAskTest(Tmp):
         out = kbfind("ask", self.lib, "--q", "05_Old_plan_Retreat-Schedule.md")
         self.assertIn("Retreat-Schedule (short title of a file name)", out)
         self.assertIn("= 05_Ops_plan_Retreat-Schedule.md", out)
+
+    def test_ask_more_keywords_rank_above_a_name_hit(self):
+        write(os.path.join(self.lib, "05_Ops_memo_Beta-Plan.md"), "# Plan\n\nNothing else here.\n")
+        write(os.path.join(self.lib, "05_Ops_memo_Both.md"), "# Both\n\nAlpha meets Beta here.\n")
+        out = kbfind("ask", self.lib, "--q", "Alpha", "--q", "Beta")
+        self.assertLess(out.index("= 05_Ops_memo_Both.md"), out.index("= 05_Ops_memo_Beta-Plan.md"))
+        self.assertIn("= 05_Ops_memo_Beta-Plan.md | 1 blocks | 4 lines | keyword in the file name", out)
+
+    def test_ask_source_name_on_a_late_index_line_counts_as_a_name_hit(self):
+        rows = "".join(f"05_Ops_memo_Missing{k:02d}.md ｜ gamma-{k:02d}.docx\n" for k in range(16))
+        write(os.path.join(self.lib, "05_Ops_memo_Target.md"), "# Target\n\nOne gamma line.\n")
+        write(os.path.join(self.lib, "05_Ops_memo_Heavy.md"), "# Heavy\n\n" + "gamma again.\n\n" * 3)
+        write(os.path.join(self.lib, "05_Ops_memo_Source-Only.md"), "# Other words\n\nNo match in the body.\n")
+        write(os.path.join(self.lib, "01_File-Index.md"), "# File index\n\n" + rows +
+              "05_Ops_memo_Target.md ｜ gamma-report.docx\n05_Ops_memo_Source-Only.md ｜ gamma-source.docx\n")
+        out = kbfind("ask", self.lib, "--q", "gamma")
+        self.assertIn("(3 more blocks; read by line number)", out)  # lines 16-18 of the index are not shown
+        self.assertLess(out.index("= 05_Ops_memo_Target.md"), out.index("= 05_Ops_memo_Heavy.md"))
+        self.assertIn("= 05_Ops_memo_Target.md | 1 blocks | 4 lines | keyword in the file name", out)
+        # a source file name alone finds the file
+        self.assertIn("= 05_Ops_memo_Source-Only.md", out)
+
+    def test_ask_newer_document_date_first(self):
+        for name, date in (("05_Ops_memo_A-Old.md", "2026-01-05 09:00"), ("05_Ops_memo_B-New.md", "2026-06-01 10:00")):
+            write(os.path.join(self.lib, name), f"---\n文档日期: {date}\n分区: 05\n---\n\n# Memo\n\nDelta plan.\n")
+        write(os.path.join(self.lib, "05_Ops_memo_0-Undated.md"), "# Memo\n\nDelta plan.\n")
+        out = kbfind("ask", self.lib, "--q", "Delta")
+        self.assertLess(out.index("= 05_Ops_memo_B-New.md"), out.index("= 05_Ops_memo_A-Old.md"))
+        self.assertLess(out.index("= 05_Ops_memo_A-Old.md"), out.index("= 05_Ops_memo_0-Undated.md"))
+
+    def test_ask_status_card_names_a_file_without_its_extension(self):
+        write(os.path.join(self.lib, "00_Status-Card.md"), "# Status card\n\n" + "".join(
+            f"{k}. Epsilon point {k}.\n" for k in range(1, 20)) + "20. Epsilon rule (basis: 05_Ops_memo_Cited)\n")
+        write(os.path.join(self.lib, "05_Ops_memo_Cited.md"), "# Cited\n\nEpsilon once.\n")
+        write(os.path.join(self.lib, "05_Ops_memo_Busy.md"), "# Busy\n\n" + "Epsilon twice.\n\n" * 2)
+        out = kbfind("ask", self.lib, "--q", "Epsilon")
+        self.assertIn("(5 more blocks; read by line number)", out)  # the citing block is not shown
+        self.assertLess(out.index("= 05_Ops_memo_Cited.md"), out.index("= 05_Ops_memo_Busy.md"))
+        self.assertIn("= 05_Ops_memo_Cited.md | 1 blocks | 4 lines | named in the status card\n", out)
+
+    def test_ask_status_card_names_the_longer_name_only(self):
+        """A cited name is not credited to a file whose name is only its beginning."""
+        card = os.path.join(self.lib, "00_Status-Card.md")
+        write(card, "# Status card\n\n1. Epsilon rule (basis: 05_Ops_memo_Budget-Approved)\n")
+        write(os.path.join(self.lib, "05_Ops_memo_Budget-Approved.md"), "# Approved\n\nEpsilon once.\n")
+        write(os.path.join(self.lib, "05_Ops_memo_Budget.md"), "# Budget\n\n" + "Epsilon twice.\n\n" * 2)
+        out = kbfind("ask", self.lib, "--q", "Epsilon", "--max-files", "1")
+        self.assertIn("= 05_Ops_memo_Budget-Approved.md | 1 blocks | 4 lines | named in the status card\n", out)
+        self.assertNotIn("= 05_Ops_memo_Budget.md |", out)
+        write(card, "# Status card\n\n1. Epsilon rule (basis: 05_Ops_memo_Budget-Approved; before: "
+                    "05_Ops_memo_Budget.)\n")
+        out = kbfind("ask", self.lib, "--q", "Epsilon", "--max-files", "2")
+        self.assertIn("= 05_Ops_memo_Budget.md | 2 blocks | 7 lines | named in the status card\n", out)
+        self.assertIn("= 05_Ops_memo_Budget-Approved.md | 1 blocks | 4 lines | named in the status card\n", out)
 
     def test_ask_many_files_hint(self):
         for k in range(32):
