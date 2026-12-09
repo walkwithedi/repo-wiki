@@ -2,6 +2,13 @@
 
 Releases follow the "Version:" line of the three SKILL.md files; merging a version change to main publishes v<version> (.github/workflows/release.yml).
 
+## 3.23.2
+
+kb-query and kb-note behave as before; their version lines move so the three skills keep one version.
+
+Version families
+- A date mark never starts inside a longer number. A title that ends in a year and month, such as Budget201001 or Budget201101, keeps that month, so the two are no longer taken for versions of one material: `prep.py` does not ask for `--distinct` for them, and health-check item 2 does not list them.
+
 ## 3.23.1
 
 kb-query and kb-note change only their version line, so the three skills keep one version.

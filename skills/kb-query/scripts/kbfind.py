@@ -552,7 +552,8 @@ def ask(root, groups, need_all=False, entities=False, max_files=5, per_file=4, p
     secondary_hits = sum(1 for x in found if secondary and x[0].startswith(secondary))
 
     def order(x):
-        f, groups, date = x[0], *rank[x[0]]
+        f = x[0]
+        groups, date = rank[f]
         return (bool(secondary) and f.startswith(secondary), f not in named, -groups, not x[3], not x[4],
                 not date, -int(date.replace("-", "")) if date else 0, -len(x[2]), f)
     found.sort(key=order)

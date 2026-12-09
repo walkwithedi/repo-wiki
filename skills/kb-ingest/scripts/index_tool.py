@@ -47,15 +47,16 @@ DATE_RE = re.compile(r"^(\s*(?:最后更新|Last updated)[^：:]*[：:]\s*)\S+(.
 # (git keeps the old one), so files that differ only in a trailing version marker, date or copy number
 # are most likely versions filed side by side. A year, a month (YYYYMM), an issue number and any other
 # words stay part of the title; in a series (daily or weekly reports, minutes, briefings, progress
-# reports, logs) the date names the issue and stays too.
+# reports, logs) the date names the issue and stays too. A date never starts inside a longer number:
+# the last digits of a month such as 201001 are not a day.
 _CN_NUM = "0-9一二三四五六七八九十"
 VERSION_MARKS = (r"[vV]\d+(?:\.\d+)*|版本\d+(?:\.\d+)*|第[" + _CN_NUM + r"]+[版稿]"
                  r"|修订版|修改版|修改稿|修订稿|初稿|终稿|终版|最终版|定稿|草稿|正式版|征求意见稿|送审稿|更新版"
                  r"|(?i:draft|final|revised)"
                  r"|[(（]\d{1,2}[)）]|副本|(?i:copy)")
-DATE_MARKS = (r"(?:19|20)\d{2}(?:0[1-9]|1[0-2])(?:0[1-9]|[12]\d|3[01])"                      # YYYYMMDD
+DATE_MARKS = (r"(?<!\d)(?:(?:19|20)\d{2}(?:0[1-9]|1[0-2])(?:0[1-9]|[12]\d|3[01])"                      # YYYYMMDD
               r"|(?!(?:19|20)\d{2}(?:0[1-9]|1[0-2])(?!\d))\d{2}(?:0[1-9]|1[0-2])(?:0[1-9]|[12]\d|3[01])"  # YYMMDD
-              r"|(?:0[1-9]|1[0-2])(?:0[1-9]|[12]\d|3[01])")                                 # MMDD
+              r"|(?:0[1-9]|1[0-2])(?:0[1-9]|[12]\d|3[01]))")                                 # MMDD
 
 
 def _tail(marks):

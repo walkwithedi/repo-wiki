@@ -301,6 +301,8 @@ class IndexTest(Tmp):
                 ("05_Ops_minutes_Review-0429-V2.md", "05_Ops_minutes_Review-0429.md")]
         apart = [("05_Ops_plan_Budget2026.md", "05_Ops_plan_Budget2025.md"),        # years
                  ("05_Ops_plan_Budget202611.md", "05_Ops_plan_Budget202612.md"),    # months
+                 ("05_Ops_plan_Budget201001.md", "05_Ops_plan_Budget201101.md"),    # months: no date inside them
+                 ("05_Ops_plan_Budget200912.md", "05_Ops_plan_Budget201001.md"),
                  ("05_Ops_plan_Budget第3期.md", "05_Ops_plan_Budget第4期.md"),      # issues
                  ("05_Ops_report_日报20261102.md", "05_Ops_report_日报20261103.md"),  # a series: the date names it
                  ("05_Ops_minutes_Review-0429.md", "05_Ops_minutes_Review-0508.md"),
