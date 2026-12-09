@@ -2,6 +2,14 @@
 
 Releases follow the "Version:" line of the three SKILL.md files; merging a version change to main publishes v<version> (.github/workflows/release.yml).
 
+## 3.22.1
+
+kb-query and kb-note change only their version line, so the three skills keep one version.
+
+Mail person extraction
+- `entity_email.py` treats a source as having a shifted recipient list only on evidence from personal pairings: the name an address carries at least twice elsewhere in the library counts only when its surname is known and matches the address. Shared mailboxes with several labels no longer mark a source as shifted.
+- Two or more pairs that disagree with those pairings still skip the whole source and keep its task. A single disagreeing pair is left out of the candidates and the rest of the source is extracted; the summary reports it under `skipped` as `contradicting-pair`.
+
 ## 3.22.0
 
 The usage log covers intake and consolidation the way it covers queries: scripts record their own counts, the assistant records the outcome and the user's request, and the user's reaction to a delivery is recorded as feedback.

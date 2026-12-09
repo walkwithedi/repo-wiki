@@ -49,6 +49,33 @@ class EmailSourceTests(unittest.TestCase):
         self.assertTrue(entity_email.misaligned(shifted, seen))
         self.assertFalse(entity_email.misaligned(MAIL, seen))
 
+    def test_shared_mailbox_labels_do_not_mark_a_source_shifted(self):
+        from collections import Counter
+        seen = {'office@example.com': Counter({'示例公邮': 9, '综合办': 3}),
+                'unit@example.com': Counter({'示例部门': 5, '示例单位': 4}),
+                'chenyi@example.com': Counter({'陈一': 6})}
+        text = ('| 收件人 | 综合办 <office@example.com>, 示例单位 <unit@example.com>, '
+                '陈一 <chenyi@example.com> |\n')
+        self.assertFalse(entity_email.misaligned(text, seen))
+        named = {c['name'] for c in entity_email.extract(text, seen)[0]}
+        self.assertIn('陈一', named)
+
+    def test_shifted_names_with_unlisted_surnames_count_against_a_known_pairing(self):
+        from collections import Counter
+        seen = {'chenyi@example.com': Counter({'陈一': 8, '陈二': 2}),
+                'wuer@example.com': Counter({'吴二': 7, '甲三': 2})}
+        text = '| 收件人 | 陈二 <chenyi@example.com>, 甲三 <wuer@example.com> |\n'
+        self.assertTrue(entity_email.misaligned(text, seen))
+
+    def test_single_contradicting_pair_is_left_out(self):
+        from collections import Counter
+        seen = {'chenyi@example.com': Counter({'陈一': 8}),
+                'lisi@example.com': Counter({'李四': 4})}
+        text = '| 收件人 | 陈壹 <chenyi@example.com>, 李四 <lisi@example.com> |\n'
+        self.assertFalse(entity_email.misaligned(text, seen))
+        named = {c['name'] for c in entity_email.extract(text, seen)[0]}
+        self.assertEqual(named, {'李四'})
+
 
 class EmailOnlyWorkflowTests(unittest.TestCase):
     def setUp(self):

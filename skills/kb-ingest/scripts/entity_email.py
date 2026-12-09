@@ -10,7 +10,11 @@ Rules:
 - Shared mailboxes (teams, departments, places, companies) are not persons.
 - When a common surname is known, the address must start with its romanisation.
 - Sources whose header pairs disagree with the pairing found in the rest of the library
-  (a name followed by the next person's address) are skipped and keep their task.
+  (a name followed by the next person's address) are skipped and keep their task. Only
+  person-like pairings count as evidence: the name most often seen for the address must
+  carry a known surname that matches the address, so shared mailboxes with several labels
+  never mark a source as shifted. A single disagreeing pair in an accepted source is left
+  out of its candidates.
 - Labelled contacts and signature lines without an address become name-only candidates,
   which stay pending for review.
 Logs carry counts only, never names, addresses or excerpts.
@@ -79,20 +83,42 @@ def library_pairing(root):
     return seen
 
 
+def person_like(name, address):
+    """A personal name whose known surname matches the address; shared mailboxes never are."""
+    if NOT_PERSON.search(name):
+        return False
+    initial = SURNAMES.get(name[0])
+    return bool(initial) and address.split('@')[0].startswith(initial)
+
+
+def expected_name(address, seen):
+    """The person-like name seen at least twice for an address, most frequent first; None otherwise."""
+    for name, count in (seen.get(address) or Counter()).most_common():
+        if count < 2:
+            return None
+        if person_like(name, address):
+            return name
+    return None
+
+
+def contradictions(text, seen):
+    """Pairs whose name differs from the person-like name the library holds for that address."""
+    found = []
+    for number, name, address in pairs(text):
+        expected = expected_name(address, seen)
+        if expected and expected != name:
+            found.append((number, name, address))
+    return found
+
+
 def misaligned(text, seen, threshold=2):
-    """Pairs that contradict a name seen at least twice elsewhere for the same address."""
-    bad = 0
-    for _, name, address in pairs(text):
-        counts = seen.get(address)
-        if counts and len(counts) > 1:
-            top, n = counts.most_common(1)[0]
-            if top != name and n >= 2:
-                bad += 1
-    return bad >= threshold
+    """At least `threshold` pairs contradict a person-like pairing seen elsewhere in the library."""
+    return len(contradictions(text, seen)) >= threshold
 
 
-def extract(text):
+def extract(text, seen=None):
     candidates, facts = {}, []
+    rejected = {(n, a) for n, _, a in contradictions(text, seen)} if seen else set()
 
     def by_name(name):
         keys = [k for k, c in candidates.items() if c['name'] == name]
@@ -102,7 +128,7 @@ def extract(text):
 
     for number, name, address in pairs(text):
         key = 'email:' + address
-        if key in candidates or not plausible(name, address):
+        if key in candidates or not plausible(name, address) or (number, address) in rejected:
             continue
         candidates[key] = {'key': key, 'name': name, 'type': 'person',
                            'verified_identifiers': {'email': address}, 'identity_evidence': f'line:{number}'}
@@ -137,7 +163,11 @@ def build(root, selected, now):
         if misaligned(text, seen):
             skipped['misaligned-header'] += 1
             continue
-        candidates, facts = extract(text)
+        dropped = len(contradictions(text, seen))
+        if dropped:
+            skipped['contradicting-pair'] += dropped
+            log.debug('source %s: %d pair(s) left out against the library pairing', group['source_id'], dropped)
+        candidates, facts = extract(text, seen)
         date = re.search(r'(?m)^(?:文档日期|document_date|date):\s*"?([0-9T:\- ]+)', text)
         batches.append({'source_id': group['source_id'], 'version': group['version'], 'path': group['path'],
                         'document_at': date.group(1).strip() if date else None, 'ingested_at': now,
