@@ -13,16 +13,19 @@
       One search for a question, everything local: each --q is one keyword with up to three of its
       wordings; the spec's Table B (old and standard forms) and Table E (names and aliases) add the
       other forms of each. It prints the matching blocks of the status card and the file index first
-      (up to 15 each), then the open items, change log and glossary, then the source files in the
-      root (files the status card or index hits name first, then files with a keyword in their name (also when only
-      the name holds it),
-      then in their front matter, then by keywords and blocks matched; at most --max-files with 4
-      blocks each, the rest by name, those with a keyword in their name listed apart, and a hint to
-      narrow when many files hit), the entity pages of these keywords, the
-      quick notes only when the library itself has nothing, and which hits still wait in the
-      consolidation queue. The file index is matched line by line. A wording shaped like a library
-      file name (<partition>_<topic>_<type>_<short title>) also searches its short title. A wording that starts or ends with a Latin letter or digit matches whole
-      words only (PA is not found in Payments).
+      (up to 15 each), then the open items, change log and glossary, then the quick notes not yet
+      filed (newest first, up to 3 with 2 blocks each; unconfirmed), then the source files in the
+      root, ranked: secondary sources last; files that the matching status card blocks name first
+      (with or without .md, never by the beginning of a longer file name); then files holding more of the keywords (in the body, the file name or the source file name on
+      its index line); then a keyword in the file name; then in the front matter; then the newer
+      document date (the first dated header field; undated files after dated ones); then more
+      blocks. At most --max-files with 4 blocks each, the rest by name, those with a keyword in their
+      name listed apart, and a hint to narrow when many files hit. Then the entity pages of these
+      keywords and which hits still wait in the consolidation queue. The file index is matched line
+      by line. A wording shaped like a library file name (<partition>_<topic>_<type>_<short title>)
+      also searches its short title. A wording that starts or ends with a Latin letter or digit
+      matches whole words only (PA is not found in Payments). KB_INDEX (backend-github.md) decides
+      whether a private full-text index narrows the files read.
   history ROOT FILE [--words W ...] [--at HASH] [--limit N]
       Earlier versions of one knowledge file from git: the commits that changed it (git log --follow),
       the commits where each wording appeared or vanished (git log -S), and with --at the file as it
@@ -36,6 +39,7 @@ Read-only. Names come from the library's _kb.json (defaults when it has none). O
 stdout: the result. stderr: log. Exit code: 0 (also when nothing matched); 2 bad arguments.
 """
 import argparse
+import bisect
 import json
 import time
 import logging
@@ -59,6 +63,11 @@ REPO_FILES = {"README.md", "CLAUDE.md", "AGENTS.md"}  # a GitHub library's repos
 BLOCK_CHARS = 700  # characters of one block printed; the rest is left to a read by line number
 FILE_NAME_RE = re.compile(r"^\d{2}_[^_\s]+_[^_\s]+_(.+?)(?:\.md)?$")  # <partition>_<topic>_<type>_<short title>
 MANY_FILES = 30  # source files with hits above which the output suggests narrowing the search
+NAMED_RE = re.compile(r"[^\s|｜\[\]()（）]+\.md")  # file names on a file index line
+NOTES_SHOWN, NOTE_BLOCKS = 3, 2  # quick notes shown with blocks (at most --max-files), blocks per note
+# A header field whose value starts with a date: the first one is the document date (both metadata
+# styles put it first). Used for ranking only.
+DATE_FIELD_RE = re.compile(r"^\s*[^\s:：#|][^:：]{0,40}[:：]\s*[\"']?(\d{4})-(\d{2})-(\d{2})(?!\d)")
 
 
 def ignored(name, names):
@@ -81,6 +90,19 @@ def allowed_file(root, path):
 def read_lines(path):
     with open(path, encoding="utf-8", errors="replace") as f:
         return f.read().replace("\r\n", "\n").split("\n")
+
+
+def doc_date(lines):
+    """YYYY-MM-DD of the first header field holding a date (front matter, else the first 15 lines), or ""."""
+    head = lines[:15]
+    if lines and lines[0].strip() == "---":
+        end = next((j for j in range(1, len(lines)) if lines[j].strip() == "---"), 0)
+        head = lines[1:end]
+    for line in head:
+        m = DATE_FIELD_RE.match(line)
+        if m:
+            return "-".join(m.groups())
+    return ""
 
 
 def is_table_row(line):
@@ -320,6 +342,23 @@ def block_text(lines, b):
     return f"-- {lines_txt} | {where_in}\n" + shown(lines, b)
 
 
+def cited(text, stem, stems):
+    """Whether text names the file with this stem, with or without .md. An occurrence does not count
+    where a longer file name of the library (stems: every source file's stem, sorted) starts at the
+    same place: a name is not credited to a file whose name is only its beginning."""
+    i = bisect.bisect_right(stems, stem)
+    longer = []
+    while i < len(stems) and stems[i].startswith(stem):
+        longer.append(stems[i])
+        i += 1
+    start = text.find(stem)
+    while start >= 0:
+        if text.startswith(".md", start + len(stem)) or not any(text.startswith(t, start) for t in longer):
+            return True
+        start = text.find(stem, start + 1)
+    return False
+
+
 class Out:
     """Output with a character budget; what does not fit is counted for the last line."""
 
@@ -392,7 +431,8 @@ def ask(root, groups, need_all=False, entities=False, max_files=5, per_file=4, p
                          include_secondary=include_secondary)
         return text
 
-    named = set()  # file names that the status card or index hits mention: read those first
+    card_text = ""     # every status card block holding the keywords: the files it names rank first
+    index_groups = {}  # file -> keyword groups its file index lines hold (canonical or source file name)
     any_hit = False
     for key in SUMMARY_ORDER:
         if key == "spec" or key not in summ:
@@ -401,21 +441,50 @@ def ask(root, groups, need_all=False, entities=False, max_files=5, per_file=4, p
         lines, hits = (line_hits if key == "index" else file_hits)(os.path.join(root, summ[key]), rxs)
         hits = [h for h in hits if keep(h[1])]
         summary_hits[key] = len(hits)
+        if key == "status_card":
+            card_text = "\n".join("\n".join(lines[b[0] - 1:b[1]]) for b, _ in hits)
+        elif key == "index":
+            for b, got in hits:
+                for f in NAMED_RE.findall(lines[b[0] - 1]):
+                    index_groups[f] = index_groups.get(f, frozenset()) | got
         cap = 15 if key in ("status_card", "index") else per_summary
         out.add(f"\n== {key}: {summ[key]} | {len(hits)} blocks | {len(lines)} lines")
         for k, (b, _) in enumerate(hits):
             if k >= cap:
                 out.add(f"({len(hits) - k} more blocks; read by line number)")
                 break
-            text = block_text(lines, b)
-            if not out.add(text, f"{summ[key]} lines {b[0]}-{b[1]}"):
-                continue
-            if key in ("status_card", "index"):
-                named.update(re.findall(r"[^\s|\[\]()（）]+\.md", text))
+            out.add(block_text(lines, b), f"{summ[key]} lines {b[0]}-{b[1]}")
         any_hit = any_hit or bool(hits)
     missing = [k for k in SUMMARY_ORDER if k not in summ]
     if missing:
         out.add("summary files not found: " + ", ".join(names[k] for k in missing))
+
+    # Quick notes are searched every time: a note taken today is not filed yet. They come before the
+    # sources, apart, and stay unconfirmed until filed.
+    notes_dir = os.path.join(root, names["notes_dir"])
+    if os.path.isdir(notes_dir):
+        nfound = []
+        for f in sorted(os.listdir(notes_dir), reverse=True):  # YYYYMMDD-HHMM names: newest first
+            if f.endswith(".md") and allowed_file(root, os.path.join(notes_dir, f)):
+                read_paths.add(names["notes_dir"] + "/" + f)
+                lines, hits = file_hits(os.path.join(notes_dir, f), rxs)
+                hits = [h for h in hits if keep(h[1])]
+                if hits:
+                    nfound.append((f, lines, hits))
+        notes_hits = len(nfound)
+        shown_notes = min(NOTES_SHOWN, max(1, max_files))
+        out.add(f"\n== quick notes (not yet filed, unconfirmed) | {len(nfound)} with hits")
+        for f, lines, hits in nfound[:shown_notes]:
+            where = f"{names['notes_dir']}/{f}"
+            out.add(f"\n= {where} | {len(hits)} blocks | {len(lines)} lines")
+            for k, (b, _) in enumerate(hits):
+                if k >= NOTE_BLOCKS:
+                    out.add(f"({len(hits) - k} more blocks in this note)")
+                    break
+                out.add(block_text(lines, b), f"{where} lines {b[0]}-{b[1]}")
+        if len(nfound) > shown_notes:
+            out.add("also in the quick notes: " + ", ".join(f for f, _, _ in nfound[shown_notes:shown_notes + 15])
+                    + (" ..." if len(nfound) > shown_notes + 15 else ""))
 
     if mode == "L1":
         if manifest:
@@ -436,38 +505,58 @@ def ask(root, groups, need_all=False, entities=False, max_files=5, per_file=4, p
     # A short OR term requires full text scanning in trigram FTS; reading the
     # database and then source files duplicates work. Direct search preserves recall.
     use_index = bool(words) and all(len(kbindex.searchfold(w)) >= 3 for w in words)
-    if os.environ.get("KB_INDEX", "1") != "0" and use_index:
-        try:
-            index = kbindex.Index(root)
-            index.refresh([os.path.join(root, f) for f in files])
-            candidates = index.candidates([w for words, _ in expanded for w in words])
-            index_state = "used"
-        except (OSError, ValueError, sqlite3.Error):
-            index_state = "degraded"
-            log.warning("index unavailable; using direct file search")
-        finally:
-            if index:
-                index.close()
+    # KB_INDEX: unset or "auto" uses an index this machine already holds and otherwise scans
+    # directly (a fresh checkout answers one or two questions, far fewer than a build costs);
+    # "1" also builds a cold one, for a checkout that stays; "0" never uses one.
+    setting = os.environ.get("KB_INDEX", "auto")
+    paths = [os.path.join(root, f) for f in files]
+    if setting != "0" and use_index:
+        if setting != "1" and not kbindex.is_warm(root, paths):
+            index_state = "cold"
+            log.info("no warm index on this machine; scanning %d files directly", len(files))
+        else:
+            try:
+                index = kbindex.Index(root)
+                index.refresh(paths)
+                candidates = index.candidates([w for words, _ in expanded for w in words])
+                index_state = "used"
+            except (OSError, ValueError, sqlite3.Error):
+                index_state = "degraded"
+                log.warning("index unavailable; using direct file search")
+            finally:
+                if index:
+                    index.close()
+    rank = {}  # file -> (keyword groups it holds anywhere, its document date)
     for f in files:
-        if candidates is not None and f not in candidates:
+        if candidates is not None and f not in candidates and f not in index_groups:
             continue
         read_paths.add(f)
         lines, hits = file_hits(os.path.join(root, f), rxs)
         hits = [h for h in hits if keep(h[1])]
         name_got = frozenset(k for k, rx in enumerate(rxs) if rx and rx.search(f[:-3]))
+        name_got |= index_groups.get(f, frozenset())
         if not hits and name_got and keep(name_got):  # found by its name alone: show its opening block
             first = next((b for b in blocks(lines) if b[3] != "heading"), None) or (1, 1, (), "line", None)
             hits = [(first, name_got)]
         if hits:
             in_name = bool(name_got)
             in_meta = any(b[3] == "front matter" for b, _ in hits)
+            rank[f] = (len(name_got.union(*(got for _, got in hits))), doc_date(lines))
             found.append((f, lines, hits, in_name, in_meta))
-    # secondary sources last (unless asked for), then files the summaries name, then a keyword in
-    # the file name, then in the front matter, then by the body
+    stems = sorted(f[:-3] for f in files if f.endswith(".md")) if card_text else []
+    named = {x[0] for x in found if card_text and cited(card_text, x[0][:-3], stems)}
+    # secondary sources last (unless asked for); then files the status card names; then more keywords
+    # held; then a keyword in the file name (or its source file name in the index); then in the front
+    # matter; then the newer document date (undated after dated); then more blocks; then by name
     secondary = () if include_secondary else secondary_prefixes(root)
     secondary_hits = sum(1 for x in found if secondary and x[0].startswith(secondary))
-    found.sort(key=lambda x: (bool(secondary) and x[0].startswith(secondary), x[0] not in named, not x[3], not x[4],
-                              -len({g for _, got in x[2] for g in got}), -len(x[2]), x[0]))
+
+    def order(x):
+        f = x[0]
+        groups, date = rank[f]
+        return (bool(secondary) and f.startswith(secondary), f not in named, -groups, not x[3], not x[4],
+                not date, -int(date.replace("-", "")) if date else 0, -len(x[2]), f)
+    found.sort(key=order)
     if manifest:
         # Preserve full navigation outside the short conversational window.
         inventory = {'schema': 1, 'root': os.path.realpath(root), 'scope': 'eligible root source files',
@@ -484,7 +573,7 @@ def ask(root, groups, need_all=False, entities=False, max_files=5, per_file=4, p
         out.add(f"secondary sources ranked last: {secondary_hits} with hits; rerun with --include-secondary "
                 "when the question is about who said what or when, or the other sources do not answer it")
     for f, lines, hits, in_name, in_meta in found[:max_files]:
-        tag = (" | named in the status card or index" if f in named else "") + (" | keyword in the file name"
+        tag = (" | named in the status card" if f in named else "") + (" | keyword in the file name"
                if in_name else " | keyword in the front matter" if in_meta else "")
         out.add(f"\n= {f} | {len(hits)} blocks | {len(lines)} lines{tag}")
         for k, (b, _) in enumerate(hits):
@@ -503,7 +592,8 @@ def ask(root, groups, need_all=False, entities=False, max_files=5, per_file=4, p
             out.add("also with hits: " + ", ".join(f"{f} ({len(h)})" for f, _, h, _, _ in others[:15])
                     + (" ..." if len(others) > 15 else ""))
     if len(found) > MANY_FILES:
-        out.add(f"many files hit ({len(found)}): add a keyword for the subject or occasion, or use --all to narrow")
+        out.add(f"many files hit ({len(found)}): add a keyword for the subject or occasion, or rerun with --all "
+                "(every keyword in one block) to narrow")
     any_hit = any_hit or bool(found)
 
     ents = kbconf.entity_list(spec_text) or [] if spec_text else []
@@ -527,21 +617,6 @@ def ask(root, groups, need_all=False, entities=False, max_files=5, per_file=4, p
                     for b, _ in hits[:per_file]:
                         out.add(block_text(lines, b), f"{f} lines {b[0]}-{b[1]}")
 
-    notes_dir = os.path.join(root, names["notes_dir"])
-    if not any_hit and os.path.isdir(notes_dir):
-        nfound = []
-        for f in sorted(os.listdir(notes_dir)):
-            if f.endswith(".md") and allowed_file(root, os.path.join(notes_dir, f)):
-                read_paths.add(names["notes_dir"] + "/" + f)
-                lines, hits = file_hits(os.path.join(notes_dir, f), rxs)
-                if [h for h in hits if keep(h[1])]:
-                    nfound.append((f, lines))
-        notes_hits = len(nfound)
-        out.add(f"\n== quick notes (nothing in the library itself) | {len(nfound)} with hits")
-        for f, lines in nfound[:max_files]:
-            out.add(f"\n= {names['notes_dir']}/{f} (quick note, not yet filed)\n" + "\n".join(lines[:40]),
-                    f"{names['notes_dir']}/{f}")
-
     queue = os.path.join(root, names["consolidation_queue"])
     if allowed_file(root, queue):
         read_paths.add(names["consolidation_queue"])
@@ -549,7 +624,7 @@ def ask(root, groups, need_all=False, entities=False, max_files=5, per_file=4, p
         waiting = [x[0] for x in found if x[0] in qtext]
         out.add(f"consolidation queue: present; files above still waiting: {', '.join(waiting) or 'none'}")
     if not any_hit:
-        out.add("\nno match in the library")
+        out.add("\nno match in the library" + (" (only in the quick notes above)" if notes_hits else ""))
     return finish()
 
 

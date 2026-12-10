@@ -11,10 +11,13 @@ before the assistant places the items, and step 4, output and delivery preparati
       Table B wordings in the body (meta.py terms). Prints one card: the duplicate result, the date,
       the size, the headings with line numbers and the opening text, the term hits.
   file --n N --library ROOT --work WORK --partition P --topic T --type T --title T --orig NAME
-       [--source FILE] [--same-version] [--close-read] [--backend github|local] [--max-len N]
+       [--source FILE] [--same-version | --distinct] [--close-read] [--backend github|local] [--max-len N]
       Builds the file name (meta.py name) and checks it against the index copy. A name already in
       the index stops with exit 3 and the row, unless --same-version says the item is the next version
-      of that file; then the row is updated. Assembles WORK/head_N.md and WORK/body_N.md into
+      of that file; then the row is updated. A new name whose short title differs from indexed ones
+      only by a trailing version marker, date or copy number (a possible version family, index_tool.py
+      family_key) stops with exit 3 and those rows, unless --distinct says it is a series item or
+      different material. Assembles WORK/head_N.md and WORK/body_N.md into
       WORK/out_N/<name> (assemble.py, with the original kept when the library keeps originals), adds
       the consolidation pending mark to the head with --close-read, updates the index copy and the
       consolidation queue copy in WORK, and writes both with a short readme into WORK/out_N, ready for
@@ -28,9 +31,10 @@ before the assistant places the items, and step 4, output and delivery preparati
   file-batch DECISIONS.json --library ROOT --work WORK --out OUT [--backend github|local] [--max-len N]
       Full intake: files every decided item of a batch into one output folder. DECISIONS.json is a list
       of {"n", "partition", "topic", "type", "title", "orig", "source" (optional), "same_version"
-      (optional)}; WORK/head_N.md (metadata, section labels and key conclusions) and WORK/body_N.md must
-      exist. Every name is built and checked first (too long, already in the index without
-      same_version, two items with one name): any problem lists every item to decide and writes
+      (optional), "distinct" (optional)}; WORK/head_N.md (metadata, section labels and key conclusions)
+      and WORK/body_N.md must exist. Every name is built and checked first (too long, already in the
+      index without same_version, a possible version family without distinct, with an indexed file or
+      among the batch's own items, two items with one name): any problem lists every item to decide and writes
       nothing. Then each topic file is assembled into OUT, the index copy in WORK is updated (only when
       every item passed) and written into OUT. No consolidation queue, no readme: write the readme by
       the params sections, add entity pages and rewritten summary files, then package.py preview.
@@ -38,7 +42,7 @@ before the assistant places the items, and step 4, output and delivery preparati
 The scripts it runs are the ones next to it; their own rules apply unchanged. Nothing in the library
 changes here; delivery does that. stdout: the card or the result lines. stderr: log.
 Exit codes: 0 ok; 2 bad arguments or unreadable file; 3 stopped for a decision (duplicate upload,
-file name in the index, name too long, assembly refused).
+file name in the index, possible version family, name too long, assembly refused).
 """
 import argparse
 import json
@@ -50,6 +54,7 @@ import subprocess
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import index_tool  # noqa: E402
 import kbconf  # noqa: E402
 import kbusage  # noqa: E402
 import meta  # noqa: E402
@@ -248,8 +253,9 @@ def tally(a, source, code, card):
     log.debug("item %s: %s", ext, outcome)
 
 
-def count_decisions(a, partitions, same_flags):
-    """Record placement decisions in the usage event: partitions used and new versus next-version items."""
+def count_decisions(a, partitions, same_flags, family=0, distinct=0):
+    """Record placement decisions in the usage event: partitions used, new versus next-version items, and
+    items whose new name has a possible version family (family) and those filed apart anyway (distinct)."""
     event = getattr(a, "event", None)
     if event is None:
         return
@@ -257,7 +263,15 @@ def count_decisions(a, partitions, same_flags):
     for p in partitions:
         parts[str(p)] = parts.get(str(p), 0) + 1
     event["partitions"] = parts
-    event["decisions"] = {"new": sum(not s for s in same_flags), "same_version": sum(bool(s) for s in same_flags)}
+    event["decisions"] = {"new": sum(not s for s in same_flags), "same_version": sum(bool(s) for s in same_flags),
+                          "family": family, "distinct": distinct}
+
+
+def check_lines(out):
+    """(rows naming the file itself, rows of its possible version family) from index_tool.py check."""
+    rows = out.split("\n")
+    return ([ln for ln in rows if ln.startswith("File name: HIT")],
+            [ln for ln in rows if ln.startswith("File name: FAMILY")])
 
 
 def cmd_scan(a):
@@ -431,7 +445,10 @@ def cmd_file(a):
         print("refused: no file index in the library or the work folder")
         return 2
     _, out = run("index_tool.py", "check", index, "--orig", a.orig, "--name", name)
-    hit = [ln for ln in out.split("\n") if ln.startswith("File name: HIT")]
+    hit, family = check_lines(out)
+    family = [] if hit else family
+    count_decisions(a, [a.partition], [a.same_version], family=int(bool(family)),
+                    distinct=int(bool(family) and a.distinct))
     if hit and not a.same_version:
         print(f"name: {name}")
         print("\n".join(hit))
@@ -440,6 +457,13 @@ def cmd_file(a):
         return 3
     if a.same_version and not hit:
         print(f"refused: --same-version, but {name} is not in the index")
+        return 3
+    if family and not a.distinct:
+        print(f"name: {name}")
+        print("\n".join(family))
+        print("decide (step 4, version family): the next version of one of these -> run again with its short "
+              "title and --same-version (the old version stays in git history); a series item or different "
+              "material -> run again with --distinct")
         return 3
 
     out_dir = os.path.join(a.work, f"out_{a.n}")
@@ -523,7 +547,8 @@ def cmd_file_batch(a):
         return 3
 
     # Round 1: every check before anything is written, so a refusal leaves nothing half done.
-    plan, problems, seen = [], [], {}
+    plan, problems, seen, batch = [], [], {}, []
+    families = distincts = 0
     for it in items:
         try:
             n = int(it["n"])
@@ -548,9 +573,14 @@ def cmd_file_batch(a):
             problems.append(f"item {n}: same file name as item {seen[name]}: {name} (rename to distinguish)")
             continue
         seen[name] = n
-        same = bool(it.get("same_version"))
+        same, distinct = bool(it.get("same_version")), bool(it.get("distinct"))
         _, out = run("index_tool.py", "check", index, "--orig", fields["orig"], "--name", name)
-        hit = [ln for ln in out.split("\n") if ln.startswith("File name: HIT")]
+        hit, family = check_lines(out)
+        family = [] if hit else family
+        families += bool(family)
+        distincts += bool(family) and distinct
+        if not hit and not same:
+            batch.append((n, name, distinct, bool(family)))
         if hit and not same:
             problems.append(f"item {n}: {name} is in the index ({hit[0]}): the next version of that file -> "
                             "\"same_version\": true; different material -> a short title that tells them apart")
@@ -558,13 +588,38 @@ def cmd_file_batch(a):
         if same and not hit:
             problems.append(f"item {n}: same_version, but {name} is not in the index")
             continue
+        if family and not distinct:
+            rows = "; ".join(ln.split("  ", 2)[-1] for ln in family[:3]) + (" ..." if len(family) > 3 else "")
+            problems.append(f"item {n}: {name} may be a new version of an indexed file ({rows}): the next version "
+                            "of one of them -> its short title and \"same_version\": true; a series item or "
+                            "different material -> \"distinct\": true")
+            continue
         source = it.get("source") or ""
         if source and not os.path.isfile(source):
             problems.append(f"item {n}: source not found: {source}")
             continue
         plan.append((n, name, fields["orig"], source, same, head_p, body_p))
+    # Versions of one material among the batch's own new names: the index does not hold them yet, so
+    # compare the items with each other; two or more not filed as distinct would enter together.
+    groups = {}
+    for n, name, distinct, flagged in batch:
+        key = index_tool.family_key(name)
+        if key:
+            groups.setdefault(key, []).append((n, name, distinct, flagged))
+    for members in (m for m in groups.values() if len(m) > 1):
+        families += sum(1 for m in members if not m[3])   # the index check counted the others
+        distincts += sum(1 for m in members if not m[3] and m[2])
+        undecided = [m for m in members if not m[2]]
+        for n, name, _, flagged in (undecided if len(undecided) > 1 else ()):
+            if flagged:  # already asked about its family in the index
+                continue
+            others = ", ".join(f"item {k} ({other})" for k, other, _, _ in undecided if k != n)
+            problems.append(f"item {n}: {name} may be a version of the same material as {others}: keep one "
+                            "version of a material per batch and drop the others (a later run files the next as a "
+                            "same-name new version); a series item or different material -> \"distinct\": true")
     count_decisions(a, [it.get("partition") for it in items if isinstance(it, dict)],
-                    [isinstance(it, dict) and it.get("same_version") for it in items])
+                    [isinstance(it, dict) and it.get("same_version") for it in items],
+                    family=families, distinct=distincts)
     if problems:
         getattr(a, "event", {})["problems"] = len(problems)
         for p in problems:
@@ -638,7 +693,11 @@ def main():
     for k in ("--partition", "--topic", "--type", "--title", "--orig"):
         p.add_argument(k, required=True)
     p.add_argument("--source", help="the original file (hash, kept original); none for pasted text")
-    p.add_argument("--same-version", action="store_true")
+    which = p.add_mutually_exclusive_group()
+    which.add_argument("--same-version", action="store_true", help="the next version of the file of this name")
+    which.add_argument("--distinct", action="store_true",
+                       help="not a version of the possible version family that check lists: a series item or "
+                            "different material")
     p.add_argument("--close-read", action="store_true", help="on the params close-reading list")
     p.add_argument("--backend", choices=["github", "local"], default="github")
     p.add_argument("--max-len", type=int, default=0, help="Table D file name limit")
@@ -651,7 +710,8 @@ def main():
     p.add_argument("--max-heading-len", type=int, default=0, help="Table D heading limit")
     p.add_argument("--no-convert", action="store_true", help="the user asked not to convert this time")
     p = sub.add_parser("file-batch")
-    p.add_argument("decisions", help="JSON list: n, partition, topic, type, title, orig, source, same_version")
+    p.add_argument("decisions", help="JSON list: n, partition, topic, type, title, orig, source, same_version, "
+                                     "distinct")
     p.add_argument("--library", required=True)
     p.add_argument("--work", required=True)
     p.add_argument("--out", required=True, help="output folder of this batch, empty or new")

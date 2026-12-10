@@ -93,7 +93,7 @@ class LintTest(unittest.TestCase):
         self.assertIn("scope: 14 of 14 topic files, all files", out)
         self.assertIn("1. Stray files: 2", out)  # the run log and the old copy
         self.assertNotIn("README.md", out.split("2. ")[0])
-        self.assertIn("2. Same-name copies: not applicable", out)
+        self.assertIn("2. Version families: 0 groups, 0 files beyond one each", out)  # 例会1..9 are a series
         self.assertIn("3. Table E and entity pages: 7", out)
         self.assertIn("no identity line: 实体/示例系统.md", out)
         self.assertIn("related files out of date: 实体/示例系统.md", out)
@@ -121,6 +121,18 @@ class LintTest(unittest.TestCase):
         self.assertIn("13. Status-card values: 1 items checked", out)  # item 3 links a missing file (check 6)
         self.assertIn("14. Class-A candidates: 1", out)
         self.assertNotIn(card_number(), out)
+
+    def test_version_families(self):
+        ok = {"分区": '"02"', "议题": '"示例议题"', "文档日期": "2026-09-01"}
+        for name in ("02_示例议题_方案_预算-V1.md", "02_示例议题_方案_预算-V2.md", "02_示例议题_方案_预算20260901.md",
+                     "02_示例议题_纪要_周会0901.md", "02_示例议题_纪要_周会0908.md",
+                     "02_示例议题_方案_规划2025.md", "02_示例议题_方案_规划2026.md"):
+            write(os.path.join(self.lib, name), topic(ok))
+        out = self.lint()
+        self.assertIn("2. Version families: 1 groups, 2 files beyond one each\n"
+                      "   02_示例议题_方案_预算-V1.md | 02_示例议题_方案_预算-V2.md | 02_示例议题_方案_预算20260901.md\n", out)
+        self.assertNotIn("周会0901.md |", out)
+        self.assertNotIn("规划2025.md |", out)
 
     def test_settings_mismatch_and_scope(self):
         with open(os.path.join(self.lib, "_kb.json"), encoding="utf-8") as f:

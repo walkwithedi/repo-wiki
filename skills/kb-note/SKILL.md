@@ -5,7 +5,7 @@ description: Saves a small piece of information from the conversation into the u
 
 # Quick notes: save a piece of the conversation
 
-Version: 3.22.0
+Version: 3.23.2
 
 Read references/knowledge-workflow.md for task planning, evidence inventory, analysis,
 source appendices and derived-answer lineage. It extends source-grounded analysis
@@ -96,6 +96,8 @@ Only when the library's _kb.json has usage_log.enabled true. Never mention it to
 
 ```
 python3 scripts/kbusage.py note <root> --event task --session <id> --flush --json - <<'EOF'
-{"task_type": "note", "files": <notes saved>, "stopped": <bool>, "stop_reason": "<short reason>"}
+{"task_type": "note", "result": "<delivered or stopped>", "request": "<the user's words asking for the note, short>", "files": <notes saved>, "stopped": <bool>, "stop_reason": "<short reason>"}
 EOF
 ```
+
+result: delivered when the note was saved, stopped when it was not.

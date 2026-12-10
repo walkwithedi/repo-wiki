@@ -1,6 +1,7 @@
 """Rebuildable private full-text cache; original files remain authoritative."""
 import hashlib
 import json
+import logging
 import os
 from pathlib import Path
 import sqlite3
@@ -8,6 +9,7 @@ import subprocess
 
 SCHEMA = 4
 ENTITY_SCHEMA = 1
+log = logging.getLogger('kbindex')
 
 
 def searchfold(text):
@@ -31,6 +33,39 @@ def version(root):
                        git('status', '--porcelain', '-z', '--untracked-files=all')])
 
 
+def cache_folder(root, cache=None):
+    """The private folder holding root's index; only computed, nothing is created."""
+    base = Path(cache) if cache else Path(os.environ.get('XDG_CACHE_HOME', Path.home() / '.cache')) / 'kb-tools'
+    return base.resolve() / digest(os.fsencode(Path(root).resolve()))
+
+
+def is_warm(root, paths, cache=None):
+    """True when this machine already holds an index covering most of paths.
+
+    Read-only: creates no folder or file. A missing, unreadable or older-schema index,
+    or one holding fewer than nine in ten of paths, is cold. Building a cold index costs
+    many times one direct scan, so a caller expecting few queries scans instead.
+    """
+    try:
+        rootpath = Path(root).resolve()
+        folder = cache_folder(rootpath, cache)
+        path = folder / 'fulltext.sqlite3'
+        if folder == rootpath or rootpath in folder.parents or path.is_symlink() or not path.is_file():
+            return False
+        db = sqlite3.connect(path.as_uri() + '?mode=ro', uri=True, timeout=1)
+        try:
+            schema = db.execute("SELECT value FROM metadata WHERE key='schema'").fetchone()
+            count = db.execute('SELECT count(*) FROM files').fetchone()[0]
+        finally:
+            db.close()
+    except (OSError, ValueError, RuntimeError, sqlite3.Error) as e:
+        log.debug('index state unreadable: %s', e)
+        return False
+    warm = schema == (str(SCHEMA),) and count > 0 and count >= 0.9 * len(paths)
+    log.debug('index %s: %d of %d files', 'warm' if warm else 'cold', count, len(paths))
+    return warm
+
+
 class Index:
     """Hash changed files using inode/size/mtime/ctime as a filesystem version.
 
@@ -40,8 +75,7 @@ class Index:
     """
     def __init__(self, root, cache=None):
         self.root = Path(root).resolve()
-        base = Path(cache) if cache else Path(os.environ.get('XDG_CACHE_HOME', Path.home() / '.cache')) / 'kb-tools'
-        self.folder = base.resolve() / digest(os.fsencode(self.root))
+        self.folder = cache_folder(self.root, cache)
         if self.folder == self.root or self.root in self.folder.parents:
             raise ValueError('index must be outside the library')
         self.folder.mkdir(parents=True, exist_ok=True, mode=0o700)

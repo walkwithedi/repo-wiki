@@ -100,7 +100,10 @@ the one exception is the usage log below.
 kbfind optionally maintains a private rebuildable index outside the repository under
 XDG_CACHE_HOME/kb-tools (default user cache). Content hashes detect uncommitted and
 same-mtime changes. Missing SQLite FTS support or cache write permission falls back
-to direct file search. The cache is enabled by default; KB_INDEX=0 selects direct scanning. Filesystem versions combine inode, size, mtime and ctime; latest requests set KB_INDEX_VERIFY=1 to hash every file. Use that setting on filesystems without reliable change metadata. Cache files contain private
+to direct file search. KB_INDEX unset (or auto) uses an index this machine already holds, refreshed
+incrementally, and otherwise scans the files directly without building one: a fresh checkout such as a
+cloud session answers too few questions to repay a build. KB_INDEX=1 also builds a missing index, for a
+checkout that stays on one machine; KB_INDEX=0 always scans directly. Filesystem versions combine inode, size, mtime and ctime; latest requests set KB_INDEX_VERIFY=1 to hash every file. Use that setting on filesystems without reliable change metadata. Cache files contain private
 source text: keep them on the same trusted machine and remove them when revoking
 local access. They do not provide field-level access control.
 

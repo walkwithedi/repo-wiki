@@ -278,15 +278,39 @@ def integrate(state, batch):
     return out
 
 
-def at(state, entity_id, when=None):
+def facts_by_entity(state):
+    """{canonical entity id: its fact rows in state order}: one pass over the facts, for callers that
+    ask at() about many entities."""
+    out = {}
+    for r in state['facts'].values():
+        out.setdefault(canonical(state, r['entity_id']), []).append(r)
+    return out
+
+
+def relations_by_entity(state):
+    """{entity id: relations naming it as subject or object, by relation_id}: one pass over the relations."""
+    out = {}
+    for r in sorted(state['relations'].values(), key=lambda r: r['relation_id']):
+        for eid in dict.fromkeys((r['subject_id'], r['object_id'])):
+            out.setdefault(eid, []).append(r)
+    return out
+
+
+def at(state, entity_id, when=None, index=None):
+    """Copies of the entity's facts (valid at when, if given); index from facts_by_entity(state) saves
+    scanning every fact again."""
     eid = canonical(state, entity_id)
-    return [deepcopy(r) for r in state['facts'].values() if canonical(state, r['entity_id']) == eid and
+    rows = (facts_by_entity(state) if index is None else index).get(eid, [])
+    return [deepcopy(r) for r in rows if
             (when is None or (r['valid_from'] is not None and r['valid_from'] <= when and
                               (r['valid_to'] is None or when < r['valid_to'])))]
 
 
-def profile(state, entity_id, records_dir=None):
-    """Derived readable view; does not assert unknown-time observations are current."""
+def profile(state, entity_id, records_dir=None, index=None, relations=None):
+    """Derived readable view; does not assert unknown-time observations are current.
+
+    index (facts_by_entity) and relations (relations_by_entity) of the same state save rescanning it
+    for each entity; the page is the same with or without them."""
     records_dir = records_dir or kbconf.DEFAULT_NAMES['entity_records_dir']
     eid = canonical(state, entity_id)
     entity = state['entities'][eid]
@@ -295,17 +319,16 @@ def profile(state, entity_id, records_dir=None):
              '别名：' + ('、'.join(entity.get('aliases', [])) or '暂无已核实别名'), '',
              f'[结构化档案]({records_dir}/by-id/{eid}.json)', '',
              '## 属性观察（有效时间未知时不代表当前）', '']
-    for row in sorted(at(state, eid), key=lambda r: r['fact_id']):
+    facts = at(state, eid, index=index)
+    linked = (relations_by_entity(state) if relations is None else relations).get(eid, [])
+    for row in sorted(facts, key=lambda r: r['fact_id']):
         lines.append('- ' + json.dumps({k: row.get(k) for k in ('predicate', 'value', 'valid_from', 'valid_to',
                                                                 'verification_status', 'supports')}, ensure_ascii=False, sort_keys=True))
     lines += ['', '## 关系', '']
-    for row in sorted(state['relations'].values(), key=lambda r: r['relation_id']):
-        if eid in (row['subject_id'], row['object_id']):
-            lines.append('- ' + json.dumps(row, ensure_ascii=False, sort_keys=True))
+    for row in linked:
+        lines.append('- ' + json.dumps(row, ensure_ascii=False, sort_keys=True))
     lines += ['', '## 来源与证据', '']
-    supports = {s['source_id'] for row in at(state, eid) +
-                [r for r in state['relations'].values() if eid in (r['subject_id'], r['object_id'])]
-                for s in row['supports']}
+    supports = {s['source_id'] for row in facts + linked for s in row['supports']}
     for sid in sorted(supports):
         source = state['sources'][sid]
         if source.get('path'):

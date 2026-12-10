@@ -11,8 +11,10 @@ private source text or identifiers as public search queries.
 Convert the actual request into questions, desired output, audience, scope, time,
 known entities and required evidence. Infer reversible presentation choices and
 show material assumptions; ask only when a missing condition changes correctness.
-Default to a sourced situation/solution draft with explicit gaps, then continue
-targeted verification. Main text contains conclusions and analysis; an expandable
+For an analysis, report, proposal or presentation task, default to a sourced
+situation/solution draft with explicit gaps, then continue targeted verification.
+A direct question is answered as kb-query Step 4 says: the conclusion first, in
+the shortest complete form. Main text contains conclusions and analysis; an expandable
 appendix contains the knowledge inventory and per-claim sources. An explicitly
 requested report, proposal or presentation includes detailed sources even when
 ordinary replies use citations on_request. No automatic archival of the result.

@@ -86,14 +86,16 @@ def render(root, state):
     generation = sha(encoded(state))
     files = {}
     catalog = {'schema': 1, 'generation': generation, 'entities': {}, 'redirects': state['redirects']}
+    # One pass over facts and relations instead of one per entity: the time stays proportional to the
+    # size of the state.
+    index, linked, records_dir = model.facts_by_entity(state), model.relations_by_entity(state), cfg_records(root)
     for eid, entity in state['entities'].items():
         if eid in state['redirects']:
             files[f'{ent}/{eid}.md'] = ('---\nentity_id: ' + eid + '\n---\n\n身份已合并，请读取 ' +
                                       model.canonical(state, eid) + '。\n').encode()
             continue
-        facts = sorted(model.at(state, eid), key=lambda r: r['fact_id'])
-        relations = sorted([r for r in state['relations'].values() if eid in (r['subject_id'], r['object_id'])],
-                           key=lambda r: r['relation_id'])
+        facts = sorted(model.at(state, eid, index=index), key=lambda r: r['fact_id'])
+        relations = linked.get(eid, [])
         source_ids = {s['source_id'] for r in facts + relations for s in r['supports']}
         sources = {sid: state['sources'][sid] for sid in source_ids}
         item = {'schema': 1, 'entity': entity, 'facts': facts,
@@ -101,7 +103,7 @@ def render(root, state):
         path = f'{folder}/by-id/{eid}.json'
         item['version'] = sha(encoded(item))
         files[path] = encoded(item)
-        files[f'{ent}/{eid}.md'] = model.profile(state, eid, cfg_records(root)).encode()
+        files[f'{ent}/{eid}.md'] = model.profile(state, eid, records_dir, index=index, relations=linked).encode()
         catalog['entities'][eid] = {'name': entity['name'], 'aliases': entity['aliases'],
                                     'type': entity['type'], 'path': path, 'profile': f'{ent}/{eid}.md', 'sha256': sha(files[path])}
     files[folder + '/catalog.json'] = encoded(catalog)

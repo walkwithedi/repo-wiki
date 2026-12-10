@@ -229,6 +229,20 @@ class StoreTests(unittest.TestCase):
         self.assertEqual(sum(e['type']=='person' for e in after['entities'].values()), 1)
         self.assertTrue(any(c.get('reason')=='same-name-new-identifier' for c in after['pending'].values()))
 
+    def test_shared_indexes_give_the_same_views(self):
+        state = self.state()
+        index, linked = m.facts_by_entity(state), m.relations_by_entity(state)
+        self.assertTrue(state['facts'])
+        for eid in state['entities']:
+            if eid in state['redirects']:
+                continue
+            self.assertEqual(m.at(state, eid, index=index), m.at(state, eid))
+            self.assertEqual(m.profile(state, eid, index=index, relations=linked), m.profile(state, eid))
+        self.assertEqual(sum(len(v) for v in index.values()), len(state['facts']))
+        for rows in linked.values():
+            ids = [r['relation_id'] for r in rows]
+            self.assertEqual(ids, sorted(ids))
+
     def test_profile_has_verified_aliases_and_traceable_source_navigation(self):
         state = self.state(); eid = next(e for e,v in state['entities'].items() if v['type']=='person')
         state['entities'][eid]['aliases'] = ['示例别名']
