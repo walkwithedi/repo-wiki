@@ -12,16 +12,18 @@ report of lint.md, each list capped at --list lines with its total:
                          copy number (index_tool.py family_key), each group listed: the naming rule wants
                          one file per material, older versions in git history
   3 Table E and pages    entities without a page, pages without an entity, pages without an identity
-                         line, related-files lists out of date (entity_pages.py --in-place fixes them)
+                         line, related-files lists out of date (entity_pages.py --in-place fixes them);
+                         structured record pages (front matter entity_id) are not held to Table E
   4 format (YAML mode)   no front matter; fields most files have but this one lacks; dates not ISO;
                          links to names outside Table E; partition differing from the file name;
                          topic not found in Table A
   5 suspicious dates     a year-month in the file name more than two months after the document date
+                         (document numbers and issues such as 2024-11号, 2020年09期 are not dates)
   6 basis lines          status-card lines naming a basis without a link; links whose file is
                          neither in the root nor in the index
   7 core overviews       core entity pages last changed before the newest document linking them
   8 index                index rows without a file, files in scope missing from the index
-  9 settings             kbconf validate, Table A against partitions.max and fallback, _kb-params.md
+  9 settings             kbconf validate, Table A within partitions.max, fallback in Table A, _kb-params.md
   10 duplicate entities  Table E names and aliases that match once case, spaces, hyphens and
                          punctuation are dropped (high), or where one holds the other (medium):
                          candidates for the assistant to judge
@@ -154,6 +156,21 @@ class Library:
         return datetime.fromtimestamp(os.path.getmtime(os.path.join(self.root, rel))).strftime("%Y-%m-%d")
 
 
+def name_year_month(name):
+    """(year, month) of the first year-month in a file name, or None. Skips document numbers and issues
+    (a year-month followed by 号 or 期, such as 2024-11号 or 202612号) and numbers whose year lies far
+    beyond today (an identifier such as 206602 is not a date)."""
+    for m in NAME_YM.finditer(name):
+        if name[m.end():m.end() + 1] in ("号", "期"):
+            log.debug("not a year-month (document number or issue): %s", m.group(0))
+            continue
+        if int(m.group(1)) > date.today().year + 5:
+            log.debug("not a year-month (year out of range): %s", m.group(0))
+            continue
+        return int(m.group(1)), int(m.group(2))
+    return None
+
+
 def has_identity(text):
     """True when the first line after the page title is text, not a heading, a mark or a code fence."""
     seen_title = False
@@ -219,10 +236,14 @@ def run(lib, work, scope_all, days, max_sources, cap):
     # 3 Table E and entity pages
     ent_dir = os.path.join(root, names["entities_dir"])
     pages = {f[:-3] for f in os.listdir(ent_dir) if f.endswith(".md")} if os.path.isdir(ent_dir) else set()
+    # pages of the structured entity records (front matter entity_id) are kept by kbentity.py, not by
+    # Table E: they need no Table E row and carry their identity in the record, not in an identity line
+    structured = {n for n in pages if "entity_id" in (front_matter(read(os.path.join(ent_dir, n + ".md"))) or {})}
+    log.debug("entity pages: %d, structured records: %d", len(pages), len(structured))
     ent_names = {n for n, _ in lib.ents}
     no_page = sorted(ent_names - pages)
-    no_ent = sorted(pages - ent_names)
-    no_id = sorted(n for n in pages if not has_identity(read(os.path.join(ent_dir, n + ".md"))))
+    no_ent = sorted(pages - ent_names - structured)
+    no_id = sorted(n for n in pages - structured if not has_identity(read(os.path.join(ent_dir, n + ".md"))))
     stale_lists = [n for n, _, _ in entity_pages.changes(root, lib.cfg)] if pages else []
     out.append(f"3. Table E and entity pages: {len(no_page) + len(no_ent) + len(no_id) + len(stale_lists)}"
                + ("" if lib.ents else " (Table E not read from the spec)"))
@@ -268,10 +289,10 @@ def run(lib, work, scope_all, days, max_sources, cap):
     sus = []
     for f in scope:
         d = doc_date(fms[f])
-        m = NAME_YM.search(f)
+        m = name_year_month(f)
         if not (d and m):
             continue
-        ny, nm = int(m.group(1)), int(m.group(2))
+        ny, nm = m
         dy, dm = int(d[:4]), int(d[5:7])
         if (ny * 12 + nm) - (dy * 12 + dm) > 2:
             sus.append(f"{f}: name {ny}-{nm:02d}, document date {d}")
@@ -344,8 +365,9 @@ def run(lib, work, scope_all, days, max_sources, cap):
         nums = sorted({int(m.group(1)) for x in firsts for m in [re.match(r"^(\d{2})(?!\d)", x)] if m})
         if not nums:
             settings.append("no partition numbers found in Table A")
-        if nums and parts.get("max") and max(nums) != int(parts["max"]):
-            settings.append(f"partitions.max is {parts['max']}, Table A ends at {max(nums):02d}")
+        # partitions.max is the highest partition allowed; Table A may end below it
+        if nums and parts.get("max") and max(nums) > int(parts["max"]):
+            settings.append(f"Table A ends at {max(nums):02d}, beyond partitions.max {parts['max']}")
         fb = str(parts.get("fallback") or "")
         if fb and nums and int(fb) not in nums:
             settings.append(f"partitions.fallback {fb} is not a partition in Table A")

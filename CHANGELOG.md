@@ -2,6 +2,19 @@
 
 Releases follow the "Version:" line of the three SKILL.md files; merging a version change to main publishes v<version> (.github/workflows/release.yml).
 
+## 3.23.3
+
+kb-query and kb-note change only the shared settings reference and their version line, so the three skills keep one version.
+
+Health check
+- Item 3 no longer reports structured record pages (front matter `entity_id`, kept by `kbentity.py`) as missing a Table E row or an identity line.
+- Item 5 no longer takes a year-month followed by 号 or 期 (a document number or issue) or a number whose year lies more than five years beyond the current year (an identifier) for a date in the file name.
+- Item 9 reads `partitions.max` as the highest partition allowed: it reports only a Table A that ends above it, not one that ends below it. The settings reference says so.
+
+Consolidation and intake
+- The change log records only the triggered changes, one entry each: the item, its class, the old and new wording, the basis file and section, and the date. Trigger-class lines, classes that did not trigger and per-batch statistics stay in the reply or the round's notes and are never written into a library file.
+- A revision note for a partition expansion has one line per change and does not list the tables or sections left unchanged.
+
 ## 3.23.2
 
 kb-query and kb-note behave as before; their version lines move so the three skills keep one version.
