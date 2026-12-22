@@ -298,6 +298,7 @@ class IndexTest(Tmp):
                 ("05_Ops_plan_Budget-20261209.md", "05_Ops_plan_Budget-20261101.md"),
                 ("05_Ops_plan_Budget1209.md", "05_Ops_plan_Budget（定稿）.md"),
                 ("05_Ops_plan_Budget(1).md", "05_Ops_plan_Budget-final.md"),
+                ("05_Ops_表格_分工v2.md", "05_Ops_表格_分工v3.md"),
                 ("05_Ops_minutes_Review-0429-V2.md", "05_Ops_minutes_Review-0429.md")]
         apart = [("05_Ops_plan_Budget2026.md", "05_Ops_plan_Budget2025.md"),        # years
                  ("05_Ops_plan_Budget202611.md", "05_Ops_plan_Budget202612.md"),    # months
@@ -306,6 +307,8 @@ class IndexTest(Tmp):
                  ("05_Ops_plan_Budget第3期.md", "05_Ops_plan_Budget第4期.md"),      # issues
                  ("05_Ops_report_日报20261102.md", "05_Ops_report_日报20261103.md"),  # a series: the date names it
                  ("05_Ops_minutes_Review-0429.md", "05_Ops_minutes_Review-0508.md"),
+                 ("05_Ops_表格_风险台账-1204.md", "05_Ops_表格_风险台账-1211.md"),  # dated snapshots
+                 ("05_Ops_资料_质控统计数据1201.md", "05_Ops_资料_质控统计数据1208.md"),
                  ("05_Ops_plan_Annex-1.md", "05_Ops_plan_Annex-2.md"),
                  ("05_Ops_plan_Budget-V2.md", "06_Ops_plan_Budget.md"),
                  ("05_Ops_plan_Budget-V2.md", "05_Ops_memo_Budget.md")]
@@ -1213,6 +1216,65 @@ class PrepBatchTest(Tmp):
         self.assertIn("02_Ops_memo_Old.md | b.txt", index)
         self.assertNotIn("Consolidation", " ".join(os.listdir(out)))
         self.assertEqual(read(os.path.join(self.lib, "01_File-Index.md")).count("|"), 3)  # the library is untouched
+
+    def test_file_batch_fast_writes_queue_marks_and_readme(self):
+        run("prep.py", "scan-batch", os.path.join(self.src, "a.md"), os.path.join(self.src, "b.txt"),
+            "--library", self.lib, "--work", self.work)
+        for n in (1, 2):
+            write(os.path.join(self.work, f"head_{n}.md"), "Date: 2026-10-01\n")
+        items = [{"n": 1, "partition": "02", "topic": "Ops", "type": "memo", "title": "Kickoff", "orig": "a.md",
+                  "source": os.path.join(self.src, "a.md"), "close_read": True},
+                 {"n": 2, "partition": "02", "topic": "Ops", "type": "memo", "title": "Budget", "orig": "b.txt",
+                  "source": os.path.join(self.src, "b.txt")}]
+        write(self.p("d.json"), json.dumps(items))
+        out = self.p("work", "out_g1")
+        args = ["--library", self.lib, "--work", self.work, "--fast"]
+        p = run("prep.py", "file-batch", self.p("d.json"), *args, "--out", out)
+        self.assertIn("queued: 2 (1 close-read)", p.stdout)
+        self.assertIn("<!-- kb:conclusions-pending -->", read(os.path.join(out, "02_Ops_memo_Kickoff.md")))
+        self.assertNotIn("<!-- kb:conclusions-pending -->", read(os.path.join(out, "02_Ops_memo_Budget.md")))
+        readme = read(os.path.join(out, "README.txt"))
+        self.assertIn("02_Ops_memo_Budget.md (from b.txt)", readme)
+        self.assertIn("on the close-reading list: 02_Ops_memo_Kickoff.md", readme)
+        queue_name = next(f for f in os.listdir(out) if f.startswith("_"))
+        rows = [ln for ln in read(os.path.join(out, queue_name)).split("\n") if ln.startswith("| 02_")]
+        self.assertEqual([r.rsplit("|", 2)[1].strip() for r in rows], ["yes", "no"])
+        # the next group goes on from the queue and the index of this one
+        write(os.path.join(self.src, "c.txt"), "More notes.\n")
+        run("prep.py", "scan-batch", os.path.join(self.src, "c.txt"), "--library", self.lib, "--work", self.work,
+            "--start", "3")
+        write(os.path.join(self.work, "head_3.md"), "Date: 2026-10-01\n")
+        write(self.p("d.json"), json.dumps([dict(items[1], n=3, title="More", orig="c.txt",
+                                                 source=os.path.join(self.src, "c.txt"))]))
+        out2 = self.p("work", "out_g2")
+        run("prep.py", "file-batch", self.p("d.json"), *args, "--out", out2)
+        self.assertEqual(read(os.path.join(out2, queue_name)).count("| 02_"), 3)
+        self.assertIn("02_Ops_memo_Kickoff.md", read(os.path.join(out2, "01_File-Index.md")))
+
+    def test_file_batch_same_content_twice(self):
+        run("prep.py", "scan-batch", os.path.join(self.src, "a.md"), os.path.join(self.src, "a.md"),
+            "--library", self.lib, "--work", self.work)
+        items = []
+        for n in (1, 2):
+            write(os.path.join(self.work, f"head_{n}.md"), "Date: 2026-10-01\n")
+            items.append({"n": n, "partition": "02", "topic": "Ops", "type": "memo", "title": f"Item {n}",
+                          "orig": "a.md", "source": os.path.join(self.src, "a.md")})
+        write(self.p("d.json"), json.dumps(items))
+        p = run("prep.py", "file-batch", self.p("d.json"), "--library", self.lib, "--work", self.work,
+                "--out", self.p("o"), check=False)
+        self.assertEqual(p.returncode, 3)
+        self.assertIn("item 2: same content as item 1", p.stdout)
+
+    def test_changelog_noise_only_in_added_lines(self):
+        import package
+        names = {"changelog": "01_Log.md"}
+        write(os.path.join(self.lib, "01_Log.md"), "旧行：②归属变更——不触发。\n")
+        new = self.p("new.md")
+        write(new, "旧行：②归属变更——不触发。\n超时不触发消息，改为触发。\n")
+        self.assertEqual(package.changelog_noise(self.lib, names, [("01_Log.md", new)]), [])
+        write(new, "旧行：②归属变更——不触发。\n③术语变更——不触发。\n")
+        errors = package.changelog_noise(self.lib, names, [("01_Log.md", new)])
+        self.assertEqual(package.error_kinds(errors), {"changelog_noise": 1})
 
     def test_file_version_family_needs_a_decision(self):
         write(os.path.join(self.lib, "01_File-Index.md"), "# File index\n\nFile name | Source file\n--- | ---\n"

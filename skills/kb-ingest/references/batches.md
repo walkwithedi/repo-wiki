@@ -58,7 +58,7 @@ A failure inside a batch (a script error, a write that cannot be made): stop the
 
 ### Fast mode (intake.mode fast, the default)
 
-Inside each batch, file every "file:" path as references/fast.md says, items numbered across the whole run, with --run <work>/run.json kept for the whole conversation: each file is delivered on its own and gets its own progress line, so it is searchable at once. Rules 3 and 5 above change: step 5 is not judged now (consolidation does it), and delivery happens per file, not per batch. Rule 2 still records new topics and entities with batch_plan.py add. After the last file of a batch, mark the batch done as rule 6 says, with its progress line after the per-file lines.
+Inside each batch, file every "file:" path as references/fast.md says, items numbered across the whole run, with --run <work>/run.json kept for the whole conversation: files are delivered in groups of up to 10 with one progress line per group, searchable once the group is pushed; a group never spans two batches. Rules 3 and 5 above change: step 5 is not judged now (consolidation does it), and delivery happens per group, not per batch. Rule 2 still records new topics and entities with batch_plan.py add. After the last file of a batch, mark the batch done as rule 6 says, with its progress line after the group lines.
 
 ## 3. Final step
 

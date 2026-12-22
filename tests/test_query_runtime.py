@@ -91,6 +91,25 @@ class RuntimeTests(unittest.TestCase):
         self.assertIn('SYNTHETIC-001', p.stdout)
 
 
+    def test_shallow_clone_cut_off_from_the_default_branch_is_only_behind(self):
+        for n in range(4):
+            git(self.a, 'commit', '-q', '--allow-empty', '-m', str(n))
+        git(self.a, 'push', '-q')
+        url = 'file://' + str(self.remote)
+        shallow = self.base / 'shallow'
+        subprocess.run(['git', 'clone', '-q', '--depth', '2', url, str(shallow)], check=True)
+        git(shallow, 'switch', '-q', '-c', 'session')
+        for n in range(4):
+            git(self.a, 'commit', '-q', '--allow-empty', '-m', 'later ' + str(n))
+        self.remote_update()
+        git(shallow, 'fetch', '-q', '--depth', '2', 'origin', '+refs/heads/main:refs/remotes/origin/main')
+        ahead, behind = git(shallow, 'rev-list', '--left-right', '--count', 'HEAD...origin/main').split()
+        self.assertTrue(int(ahead) and int(behind))  # looks diverged
+        result = kbquery.sync(shallow)
+        self.assertIn(result['state'], ('consistent', 'updated'))
+        self.assertTrue(result['deepened'] and result['switched_from_branch'])
+        self.assertEqual((shallow / 'sample.md').read_text(), 'second')
+
     def test_diverged_branch_retains_local_history_and_content(self):
         git(self.b, 'config', 'user.name', 'Example')
         git(self.b, 'config', 'user.email', 'example@users.noreply.github.com')

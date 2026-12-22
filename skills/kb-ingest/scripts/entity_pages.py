@@ -9,6 +9,7 @@
 A topic file belongs to an entity's list when a front-matter field links the entity ([[Name]]). The
 list sits between the marks <!-- kb:related --> and <!-- /kb:related -->, one line per file, newest
 document date first: a Markdown link (it opens on GitHub and in Obsidian), the date and the type field.
+At most RELATED_MAX files are listed; a last line gives the total when there are more.
 Nothing outside the marks changes. A page without the marks gets them right after the heading in front
 of its Obsidian Bases block, else at the end under a related-files heading. package.py preview
 --in-place runs the --out step itself, so every GitHub delivery carries the lists it changes.
@@ -31,9 +32,12 @@ WIKI_RE = re.compile(r"\[\[([^\]|#]+)(?:#[^\]|]*)?(?:\|[^\]]*)?\]\]")
 STAMP_RE = re.compile(r"\d{8}")
 ISO_RE = re.compile(r"^\d{4}-\d{2}-\d{2}")
 BEGIN, END = "<!-- kb:related -->", "<!-- /kb:related -->"
+RELATED_MAX = 200  # files listed on one page, newest first; the rest are found by searching the entity's name
 TYPE_KEYS = ("type", "类型")
-TEXT = {"zh": {"heading": "## 相关文件", "none": "暂无链接到本页的文件。", "sep": "｜"},
-        "en": {"heading": "## Related files", "none": "No file links here yet.", "sep": " | "}}
+TEXT = {"zh": {"heading": "## 相关文件", "none": "暂无链接到本页的文件。",
+               "more": "共 {total} 个文件，这里只列最近 {shown} 个；其余按名称检索。", "sep": "｜"},
+        "en": {"heading": "## Related files", "none": "No file links here yet.",
+               "more": "{total} files in all, the newest {shown} listed here; search the name for the rest.", "sep": " | "}}
 
 
 def read(path):
@@ -127,9 +131,11 @@ def block(rows, t):
     if not rows:
         return f"{BEGIN}\n{t['none']}\n{END}"
     lines = []
-    for d, stem, kind in rows:
+    for d, stem, kind in rows[:RELATED_MAX]:
         cells = [f"[{stem}](<../{stem}.md>)"] + [x for x in (d, kind) if x]
         lines.append("- " + t["sep"].join(cells))
+    if len(rows) > RELATED_MAX:
+        lines += ["", t["more"].format(total=len(rows), shown=RELATED_MAX)]
     return BEGIN + "\n" + "\n".join(lines) + "\n" + END
 
 

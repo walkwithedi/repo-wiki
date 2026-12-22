@@ -2,6 +2,24 @@
 
 Releases follow the "Version:" line of the three SKILL.md files; merging a version change to main publishes v<version> (.github/workflows/release.yml).
 
+## 3.24.0
+
+Queries with Latin or numeric keywords search large libraries faster, a question and its answer in neighbouring chat messages are found together, and fast intake delivers several files in groups of up to 10. kb-note changes only the shared references and its version line.
+
+Querying
+- A keyword with Latin letters or digits is first tested as a plain substring, so files that do not contain it are skipped without running the whole-word pattern; with `--all`, a file that lacks any keyword is skipped at once. The hits are the same as before.
+- In a chat record (messages that start with a time and a speaker), a message is matched and shown together with up to three messages before and after it. Other files keep their own blocks.
+- `kbquery.py` deepens a shallow clone that shares no commit with the fetched default branch before judging it, so a checkout that is only behind is no longer reported as diverged and read from its old copy. The fetch accepts a non-fast-forward update of the remote-tracking ref. Usage events record `ahead`, `behind` and `deepened`.
+
+Intake
+- Fast intake of two or more items delivers them in groups of up to 10, with one commit per group; a single item is delivered as before. A stopped run has at most the current group to prepare again.
+- `prep.py file-batch` gains `--fast`, which also writes the consolidation queue, the pending marks and the readme, and the item field `close_read`. Two items of one batch with the same content are reported, and one has to be dropped.
+- `package.py preview` refuses new change-log lines that record no change, such as classes that did not trigger. Lines already in the library pass.
+
+Version families and entity pages
+- In tables, lists and ledgers, and in files whose short title names a ledger, statistics or a snapshot, a date names the issue: such files are not taken for versions of one another at intake or in health-check item 2. Version marks (V2, draft) still make a family.
+- The generated related-files list of an entity page holds at most the 200 newest files, with a last line giving the total. Run `entity_pages.py <library root> --in-place` once to shorten existing pages; otherwise a page is shortened by the next delivery that changes its list.
+
 ## 3.23.3
 
 kb-query and kb-note change only the shared settings reference and their version line, so the three skills keep one version.

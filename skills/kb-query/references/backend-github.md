@@ -56,7 +56,7 @@ Without Python, write the files yourself after the same preview, then commit wit
 
 ## Commit and push
 
-One commit per delivery round. In a batch run, one commit per batch; in a fast intake run, one per item (each item is delivered on its own). A quick note, an init step or the second round of quick-note filing is one commit each.
+One commit per delivery round. In a batch run, one commit per batch; in a fast intake run, one per group of up to 10 items (a single item is a group of its own). A quick note, an init step or the second round of quick-note filing is one commit each.
 
   python3 scripts/kbgit.py commit <root> --title "<title>" --path <path> [--path ...] [--log <run log>]
 
@@ -107,7 +107,7 @@ checkout that stays on one machine; KB_INDEX=0 always scans directly. Filesystem
 source text: keep them on the same trusted machine and remove them when revoking
 local access. They do not provide field-level access control.
 
-Queries should use kbquery.py with an opaque per-conversation --session instead of separately running sync and ask. Its session record contains only freshness metadata, never source bodies or query text. It switches a clean checkout from a branch without commits of its own (a cloud session branch) to the default branch, like kbgit sync; it never switches a branch that holds its own commits and never updates a dirty checkout.
+Queries should use kbquery.py with an opaque per-conversation --session instead of separately running sync and ask. Its session record contains only freshness metadata, never source bodies or query text. It switches a clean checkout from a branch without commits of its own (a cloud session branch) to the default branch, like kbgit sync; it never switches a branch that holds its own commits and never updates a dirty checkout. In a shallow clone whose fetched history shares no commit with the local branch it deepens the history first, as kbgit sync does, so a checkout that is only behind is updated instead of being read as diverged.
 
 ## Usage log
 

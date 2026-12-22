@@ -98,6 +98,15 @@ class EntityPagesTest(unittest.TestCase):
         self.script(self.lib, "--in-place")
         self.assertEqual(read(os.path.join(self.lib, "实体", "示例系统.md")), page)  # stable
 
+    def test_long_list_is_capped_with_the_total(self):
+        for n in range(205):
+            write(os.path.join(self.lib, f"02_示例_记录_{n:03d}.md"), topic("2026-11-01", "记录", '["[[空页]]"]'))
+        self.script(self.lib, "--in-place")
+        page = read(os.path.join(self.lib, "实体", "空页.md"))
+        self.assertEqual(page.count("\n- ["), 200)
+        self.assertIn("共 205 个文件，这里只列最近 200 个", page)
+        self.assertEqual(self.script(self.lib, "--check").returncode, 0)
+
     def test_out_overlays_the_output(self):
         self.script(self.lib, "--in-place")
         out = os.path.join(self.d, "out")
