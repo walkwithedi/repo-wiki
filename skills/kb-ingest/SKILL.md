@@ -5,7 +5,7 @@ description: Files Office, PDF, mail, pictures and text into an evergreen Markdo
 
 # Knowledge base intake, archive, health check and init
 
-Version: 3.23.3
+Version: 3.24.0
 
 Read references/knowledge-workflow.md for task planning, evidence inventory, analysis,
 source appendices and derived-answer lineage. It extends source-grounded analysis
@@ -16,12 +16,12 @@ remain binding.
 
 ## Modes
 
-- Intake: fast by default. When _kb.json intake.mode is fast (also when it is missing) and the request does not ask for a full intake ("full intake", "完整入库"), read references/fast.md after step 0: each item goes through Check 1, steps 1, 2 and 4 and is delivered at once, searchable as soon as it is written; step 3 and step 5 wait for consolidation. intake.mode full, or a request for a full intake: steps 0 to 5 below for every item.
+- Intake: fast by default. When _kb.json intake.mode is fast (also when it is missing) and the request does not ask for a full intake ("full intake", "完整入库"), read references/fast.md after step 0: each item goes through Check 1, steps 1, 2 and 4 and is delivered at once, several items in groups of up to 10, searchable as soon as they are pushed; step 3 and step 5 wait for consolidation. intake.mode full, or a request for a full intake: steps 0 to 5 below for every item.
 - Consolidation: "consolidate", "整合", "scheduled consolidation" ("定时整合", unattended: references/consolidate.md, "Scheduled run"), or the choice offered after a fast intake or by the reminder in references/config.md, section 5. After step 0, read references/consolidate.md: it writes the key conclusions of the queued files (step 3), judges the triggers (step 5) and rewrites the summary files once per round after the user reviews the changes.
 - Archive: after step 0, read references/archive.md and follow it instead of the five steps.
 - Health check: after step 0, read references/lint.md. Report only, change nothing.
 - Quick-note filing: read references/notes.md and follow its two rounds; its intake part still uses step 0 and the intake mode of the library.
-- Batch mode: intake of files or folders on disk that make more than one batch, or "continue intake" / "finish intake". After step 0 and Check 1, read references/batches.md: it plans the batches, runs steps 1 to 4 and delivery per batch (per item in fast mode), and keeps step 5 and topic expansion's spec rewrite for one final step (consolidation in fast mode).
+- Batch mode: intake of files or folders on disk that make more than one batch, or "continue intake" / "finish intake". After step 0 and Check 1, read references/batches.md: it plans the batches, runs steps 1 to 4 and delivery per batch (per group of up to 10 files in fast mode), and keeps step 5 and topic expansion's spec rewrite for one final step (consolidation in fast mode).
 - Person fill-in: "fill in person", 「补全人物信息」「完善人物卡」, or the offer kb-query makes after a partial answer about a person. After step 0, read references/entity-integration.md, section "Person fill-in": facts about people whose identity is confirmed, from any source kind, written only after the user confirms each item.
 - Init and getting started: read references/init.md and follow it (getting started looks at the environment first; it sets up new libraries only).
 - One request asking for intake and archive: do the intake; there is nothing to archive afterwards (references/archive.md).
@@ -184,7 +184,7 @@ Disposition, one line per item before the overall decision:
 
 Overall decision, one of three:
 - No trigger: deliver the new files and the updated index; say "No summary rewrite this run".
-- Trigger: change the status card and the change log item by item (params may add others): read the items concerned and their sections, and of the change log its opening lines and the entries next to the new one (hard rule 9). In YAML mode, if the material links to a core entity, also update that entity page's overview (entity-yaml.md). First list the changes: "Item X: <old wording> -> <new wording>", deletions as "Delete item X: <old wording> (reason)", old wording copied exactly. Then make the changes with the rewrite check below and copy its self-check lines into the reply. The change log gets only the triggered changes, one entry each: the item, its class, the old wording, the new wording, the basis file and section, and the date. The trigger-class lines of step 5, the classes that did not trigger and per-batch statistics stay in the reply and are never written into a library file.
+- Trigger: change the status card and the change log item by item (params may add others): read the items concerned and their sections, and of the change log its opening lines and the entries next to the new one (hard rule 9). In YAML mode, if the material links to a core entity, also update that entity page's overview (entity-yaml.md). First list the changes: "Item X: <old wording> -> <new wording>", deletions as "Delete item X: <old wording> (reason)", old wording copied exactly. Then make the changes with the rewrite check below and copy its self-check lines into the reply. The change log gets only the triggered changes, one entry each: the item, its class, the old wording, the new wording, the basis file and section, and the date. The trigger-class lines of step 5, the classes that did not trigger and per-batch statistics stay in the reply and are never written into a library file; package.py refuses a delivery that adds such lines to the change log (move them to the reply and run it again).
 - Open items only: no class triggers, but the material settles an open item or creates one. Change only that list (name in params).
 
 ## Rewrite check

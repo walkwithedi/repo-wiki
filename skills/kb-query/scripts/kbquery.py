@@ -36,6 +36,15 @@ def fingerprint(root):
                            output(git(root, 'remote', 'get-url', 'origin'))).encode()).hexdigest()
 
 
+def connect(root, default):
+    """kbgit.connect_shallow, never stopping a query: 0 when the histories still share no commit."""
+    try:
+        return kbgit.connect_shallow(str(root), default)
+    except (kbgit.GitError, OSError, subprocess.SubprocessError) as e:
+        log.warning('cannot deepen the shallow clone: %s', e)
+        return 0
+
+
 def sync(root, session=None, latest=False):
     head = output(git(root, 'rev-parse', 'HEAD'))
     if not head:
@@ -62,13 +71,19 @@ def sync(root, session=None, latest=False):
         return {'local_readable': True, 'remote_checked': False, 'state': 'remote-unverifiable'}
     fetched = None
     for _ in range(2):
-        fetched = git(root, 'fetch', 'origin', f'refs/heads/{default}:refs/remotes/origin/{default}')
+        fetched = git(root, 'fetch', 'origin', f'+refs/heads/{default}:refs/remotes/origin/{default}')
         if fetched is not None and fetched.returncode == 0:
             break
     if fetched is None or fetched.returncode:
         return {'local_readable': True, 'remote_checked': False, 'state': 'remote-unverifiable'}
     dirty = bool(output(git(root, 'status', '--porcelain', '--untracked-files=all')))
     count = output(git(root, 'rev-list', '--left-right', '--count', f'HEAD...origin/{default}'))
+    deepened = 0
+    if count and all(int(n) for n in count.split()):
+        # A shallow clone can lack the shared commit and look diverged though it is only behind.
+        deepened = connect(root, default)
+        if deepened:
+            count = output(git(root, 'rev-list', '--left-right', '--count', f'HEAD...origin/{default}'))
     switched = False
     if branch != default and not dirty and count and count.split()[0] == '0':
         # A session branch with nothing of its own: read the default branch instead of a stale copy.
@@ -98,6 +113,8 @@ def sync(root, session=None, latest=False):
             result['state'] = 'ahead'
     if switched:
         result['switched_from_branch'] = True
+    if deepened:
+        result['deepened'] = deepened
     if cache:
         kbentity.private_write(cache, kbentity.encoded({'fingerprint': fingerprint(root), 'result': result}))
     return result
@@ -145,6 +162,8 @@ def query(a, event):
             print('BACKEND_LIMITED: use an actually authorized connector if available'); return 3
         freshness = sync(a.root, a.session, a.latest)
         event['freshness'] = {'state': freshness.get('state'), 'reused': bool(freshness.get('reused'))}
+        # counts only: they tell a real divergence from a shallow clone that lacked the shared commit
+        event['freshness'].update({k: freshness[k] for k in ('ahead', 'behind', 'deepened') if k in freshness})
         if a.latest:
             os.environ['KB_INDEX_VERIFY'] = '1'
         if freshness['state'] not in ('consistent', 'updated'):

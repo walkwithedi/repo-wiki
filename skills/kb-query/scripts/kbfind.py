@@ -24,7 +24,9 @@
       keywords and which hits still wait in the consolidation queue. The file index is matched line
       by line. A wording shaped like a library file name (<partition>_<topic>_<type>_<short title>)
       also searches its short title. A wording that starts or ends with a Latin letter or digit
-      matches whole words only (PA is not found in Payments). KB_INDEX (backend-github.md) decides
+      matches whole words only (PA is not found in Payments). In a chat record (messages that start
+      with a time and a speaker) a message is matched together with the CHAT_NEAR messages before and
+      after it, and shown with them: a question and its answer are separate messages. KB_INDEX (backend-github.md) decides
       whether a private full-text index narrows the files read.
   history ROOT FILE [--words W ...] [--at HASH] [--limit N]
       Earlier versions of one knowledge file from git: the commits that changed it (git log --follow),
@@ -60,6 +62,9 @@ HEADING_RE = re.compile(r"^(#{1,6})\s+(.+?)\s*#*\s*$")
 ITEM_RE = re.compile(r"^ {0,3}(?:\d{1,4}[.)]|[-*+])\s+")
 STAMP_RE = re.compile(r"\d{8}")
 REPO_FILES = {"README.md", "CLAUDE.md", "AGENTS.md"}  # a GitHub library's repository files, not knowledge
+CHAT_NEAR = 3  # messages before and after a chat message that are matched and shown with it
+# a chat message: "09:33:11 Name: text" (time, speaker, ASCII or full-width colon)
+MESSAGE_RE = re.compile(r"^\d{1,2}:\d{2}(?::\d{2})?\s+[^\s:：][^:：\n]{0,40}[:：]")
 BLOCK_CHARS = 700  # characters of one block printed; the rest is left to a read by line number
 FILE_NAME_RE = re.compile(r"^\d{2}_[^_\s]+_[^_\s]+_(.+?)(?:\.md)?$")  # <partition>_<topic>_<type>_<short title>
 MANY_FILES = 30  # source files with hits above which the output suggests narrowing the search
@@ -254,7 +259,38 @@ def wording_re(words):
         if re.search(r"[A-Za-z0-9]$", w):
             a += r"(?![A-Za-z0-9])"
         alts.append(a)
-    return re.compile("|".join(alts), re.I) if alts else None
+    if not alts:
+        return None
+    rx = re.compile("|".join(alts), re.I)
+    # Latin wordings make the pattern slow (it looks around at every position), so a file is first
+    # tested for the bare wordings. Only ASCII and CJK wordings: their case folding is known here.
+    if any(re.search(r"[A-Za-z0-9]", w) for w in words) and all(
+            c.isascii() or c.lower() == c.upper() for w in words for c in w):
+        LITERALS[rx] = tuple({w.lower() for w in words if w})
+    return rx
+
+
+LITERALS = {}  # compiled wording pattern -> its lower-case wordings, for present()
+
+
+def folded(text):
+    """Lower case as re.IGNORECASE compares ASCII letters, with the non-ASCII letters it equates to them."""
+    if not text.isascii():
+        text = text.replace("\u0130", "i").replace("\u0131", "i").replace("\u017f", "s")
+    return text.lower()
+
+
+def present(text, rxs):
+    """The patterns with a match somewhere in text, None in place of the others (positions kept)."""
+    low, out = None, []
+    for rx in rxs:
+        if rx is not None and rx in LITERALS:
+            if low is None:
+                low = folded(text)
+            if not any(w in low for w in LITERALS[rx]):
+                rx = None
+        out.append(rx if rx is not None and rx.search(text) else None)
+    return out
 
 
 def summary_files(root, names):
@@ -306,21 +342,61 @@ def expand(groups, spec_text):
     return out
 
 
-def file_hits(path, rxs):
-    """(lines, [(block, groups hit)]) for the blocks holding a wording of at least one group."""
+def chat_windows(parts, texts, direct):
+    """Hits of a chat record: each message holding a wording, together with its neighbours.
+
+    parts are the message blocks in order, texts their texts, direct the groups each holds itself. The
+    groups of up to CHAT_NEAR messages on either side count for a message; the block printed runs from
+    the first to the last message needed for them, widened by neighbours while it stays within
+    BLOCK_CHARS. A message whose groups an earlier window already shows gets no window of its own."""
+    out, last, last_got = [], -1, frozenset()
+    for i, own in enumerate(direct):
+        if not own:
+            continue
+        lo, hi = max(0, i - CHAT_NEAR), min(len(parts) - 1, i + CHAT_NEAR)
+        near = sorted(range(lo, hi + 1), key=lambda k: abs(k - i))
+        got, first, end = own, i, i
+        for k in near:
+            if direct[k] - got:
+                got, first, end = got | direct[k], min(first, k), max(end, k)
+        if i <= last and got <= last_got:
+            continue
+        size = sum(len(texts[k]) + 2 for k in range(first, end + 1))
+        grow = True
+        while grow:
+            grow = False
+            for k in (end + 1, first - 1):  # the answer usually follows
+                if lo <= k <= hi and size + len(texts[k]) + 2 <= BLOCK_CHARS:
+                    size, first, end, grow = size + len(texts[k]) + 2, min(first, k), max(end, k), True
+        out.append(((parts[first][0], parts[end][1], parts[i][2], "messages", None), got))
+        last, last_got = end, got
+    return out
+
+
+def file_hits(path, rxs, need_all=False):
+    """(lines, [(block, groups hit)]) for the blocks holding a wording of at least one group. With
+    need_all a file that lacks a group altogether has no hits: no block of it can hold them all."""
     lines = read_lines(path)
     hits = []
     whole = "\n".join(lines)
-    if not any(rx and rx.search(whole) for rx in rxs):  # most files: no wording at all, no need to split
+    rxs = present(whole, rxs)
+    # most files: no wording at all (or not every keyword), no need to split
+    if not any(rxs) or (need_all and not all(rxs)):
         return lines, hits
+    chat = ([], [], [])  # message blocks, their texts, the groups each holds
     for b in blocks(lines):
         if b[3] == "heading" and b[0] == b[1]:
             text = lines[b[0] - 1]
         else:
             text = "\n".join(lines[b[0] - 1:b[1]])
         got = frozenset(k for k, rx in enumerate(rxs) if rx and rx.search(text))
-        if got:
+        if MESSAGE_RE.match(text):
+            for part, value in zip(chat, (b, text, got)):
+                part.append(value)
+        elif got:
             hits.append((b, got))
+    if chat[0]:
+        hits = sorted(hits + chat_windows(*chat), key=lambda h: h[0][:2])
     return lines, hits
 
 
@@ -329,6 +405,9 @@ def line_hits(path, rxs):
     (the file index) whose entries are not separated by blank lines."""
     lines = read_lines(path)
     hits = []
+    rxs = present("\n".join(lines), rxs)
+    if not any(rxs):
+        return lines, hits
     for i, line in enumerate(lines):
         got = frozenset(k for k, rx in enumerate(rxs) if rx and rx.search(line))
         if got and line.strip():
@@ -531,7 +610,7 @@ def ask(root, groups, need_all=False, entities=False, max_files=5, per_file=4, p
         if candidates is not None and f not in candidates and f not in index_groups:
             continue
         read_paths.add(f)
-        lines, hits = file_hits(os.path.join(root, f), rxs)
+        lines, hits = file_hits(os.path.join(root, f), rxs, need_all)
         hits = [h for h in hits if keep(h[1])]
         name_got = frozenset(k for k, rx in enumerate(rxs) if rx and rx.search(f[:-3]))
         name_got |= index_groups.get(f, frozenset())

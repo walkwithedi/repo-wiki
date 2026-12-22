@@ -23,7 +23,7 @@ Add "full intake" to a filing request to update the status card for each file as
 ## The life of a document
 
 ```text
-material --"file these"--> filed: named, indexed, searchable at once, one commit
+material --"file these"--> filed: named, indexed, searchable at once, one commit per group of up to 10 files
                              |
                              +--"consolidate"--> key conclusions written,
                                                  status card change proposed --you accept--> status card updated, one commit

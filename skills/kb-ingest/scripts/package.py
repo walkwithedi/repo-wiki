@@ -78,9 +78,29 @@ CHECK_ERROR_KINDS = (
     ("not_md", re.compile(r"^only \.md files and ")),
     ("forbidden_file", re.compile(r"^file that must not be delivered: ")),
     ("repo_file", re.compile(r"^repository file must not be delivered: ")),
+    ("changelog_noise", re.compile(r"^change log records what did not change: ")),
     ("folder", re.compile(r"^folder not allowed|must not contain folders: |\(originals\) is delivered only")),
     ("entity", re.compile(r"record|entity", re.I)),
 )
+
+
+# The change log holds triggered changes only (SKILL.md step 5): these mark the working notes of the
+# trigger check and of files left out, which belong in the reply.
+CHANGELOG_NOISE = re.compile(r"触发判定说明|变更\s*[—\-：:，,]*\s*(?:不|未)触发|综合判定\s*[：:]|均剔除"
+                             r"|\b(?:overall decision:|class not triggered|no trigger\b)", re.I)
+
+
+def changelog_noise(root, names, files):
+    """Errors for lines a delivery adds to the change log that record no change; lines already in the
+    library pass."""
+    path = next((p for r, p in files if r == names["changelog"]), None)
+    if not path:
+        return []
+    old = os.path.join(root, names["changelog"])
+    before = set(Path(old).read_text(encoding="utf-8", errors="replace").splitlines()) if os.path.isfile(old) else set()
+    return [f"change log records what did not change: line {no}: {line.strip()[:60]}"
+            for no, line in enumerate(Path(path).read_text(encoding="utf-8", errors="replace").splitlines(), 1)
+            if line not in before and CHANGELOG_NOISE.search(line)]
 
 
 def error_kinds(errors):
@@ -199,6 +219,7 @@ def cmd_preview(a):
     started = time.perf_counter()
     files, errors = check_output(a.out, names, a.max_name_len, allow_sources=not a.in_place)
     event["files"] = len(files)
+    errors += changelog_noise(root, names, files)
     if a.in_place:  # repository files belong to the repository, never to an intake
         errors += [f"repository file must not be delivered: {r}" for r, _ in files
                    if r in REPO_FILES or os.path.basename(r).startswith(".")]

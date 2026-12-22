@@ -1,22 +1,36 @@
-# Fast intake: file each item at once, consolidate later
+# Fast intake: file at once in groups of ten, consolidate later
 
-Intake has two parts that need very different effort. Placing, naming, de-duplicating and writing an item is mechanical and quick; reading it closely, writing its key conclusions and comparing it with the status card takes the whole text and careful judgement. Fast intake does the first part for each item and delivers it at once, so every file is searchable seconds after the user hands it over. The second part waits for consolidation (references/consolidate.md), which handles many filed items in one round and asks the user once about the changes to the summary files.
+Intake has two parts that need very different effort. Placing, naming, de-duplicating and writing an item is mechanical and quick; reading it closely, writing its key conclusions and comparing it with the status card takes the whole text and careful judgement. Fast intake does the first part and delivers it at once: a single item on its own, several in groups of up to 10, one delivery and one commit per group, because checking and pushing cost the same for one file as for ten. The second part waits for consolidation (references/consolidate.md), which handles many filed items in one round and asks the user once about the changes to the summary files.
 
 ## When
 
 - _kb.json intake.mode is fast, or the key is missing; and the request does not ask for a full intake ("full intake", "完整入库"). Otherwise the five steps of SKILL.md run for every item as before.
-- Every kind of material: uploads, pasted text, files on disk, quick notes (references/notes.md). Many files on disk still get a batch plan first (references/batches.md); inside a batch each file is filed and delivered as below.
+- Every kind of material: uploads, pasted text, files on disk, quick notes (references/notes.md). Many files on disk still get a batch plan first (references/batches.md); inside a batch the files are filed and delivered in groups as below.
 
 ## Before the first item
 
 1. Step 0, Check 2 (spec, status card, file index; other summary files only when params require them for steps 1 to 4) and Check 3 and 4 as in SKILL.md. The status card is read only to recognise names and terms; it is not compared with the material now. On disk that is the toc and one kbfind.py find per item that Check 2 describes, run after the item's scan with the names and subjects on its card; never the whole card.
 2. Make a work folder and a run file path in it: <work>/run.json (package.py starts it on first use).
-3. Confirm once. Say in one line how many items will be filed, that each is written into the library as soon as it is ready and is searchable at once, and that key conclusions and status-card changes follow at consolidation, which shows every change for review first. Ask once, as a choice: Start (recommended) / Cancel. In Chinese: 「将逐个收录 <n> 个文件，每个处理完就写进知识库、立刻可查；关键结论和状态卡的改动留到整合时统一给你确认。开始吗？」 with 开始 / 取消. In batch mode the plan's Start is this confirmation. A single item still gets the question; "Start" is the confirmation for the direct-delivery preview of every item in this run, including same-name new versions, whose old copy moves to the archive folder as usual.
+3. Confirm once. Say in one line how many items will be filed, that they are written into the library in groups of up to 10, searchable as soon as their group is pushed, and that key conclusions and status-card changes follow at consolidation, which shows every change for review first. Ask once, as a choice: Start (recommended) / Cancel. In Chinese: 「将收录 <n> 个文件，每 10 个写进知识库一次，写完即可查；关键结论和状态卡的改动留到整合时统一给你确认。开始吗？」 with 开始 / 取消. In batch mode the plan's Start is this confirmation. A single item still gets the question; "Start" is the confirmation for the direct-delivery preview of every item in this run, including same-name new versions, whose old copy moves to the archive folder as usual.
    With intake.confirm set to command, an explicit request to file ("intake", "file this", 「入库」「进入知识库」「收进知识库」) is this confirmation: do not ask, and go straight to the first item. It holds only when the library is clear from the request or the project instructions (step 0 needed no question) and the material makes one batch; material that makes more than one batch still gets the batch plan and its Start (references/batches.md), and material handed over without such a request still gets the question.
+
+## Groups
+
+Number the items 1, 2, 3 in the order they are filed and take them in groups of 10; the last group holds the rest. A group never spans two batches of a batch run. One item alone (or a group with one item left after duplicates): "Each item" below as written. A group of two or more: the same steps with these changes.
+
+- Step 1 is one call: python3 scripts/prep.py scan-batch <file> [<file> ...] --library <library root> --work <work> --start <first n of the group> --max-heading-len <Table D>. Its cards replace the single ones.
+- Steps 2 to 4 are done for every item of the group.
+- Step 5 is one call. Write <work>/decisions_g<k>.json, a list of {"n", "partition", "topic", "type", "title", "orig", "source" (none for pasted text), "same_version", "distinct", "close_read"}, then:
+  python3 scripts/prep.py file-batch <work>/decisions_g<k>.json --fast --library <root> --work <work> --out <work>/out_g<k> --backend github --max-len <Table D>
+  "decide:" lines (exit 3) mean nothing was written: settle each as step 5 below says, fix the list and run it again. Two versions of one material in a group: file the older one in this group and the newer in the next, with same_version. An item that cannot be settled is left out of the list, reported in the run summary, and never holds up the group.
+- A new entity's page goes into <work>/out_g<k>/<entities_dir>/ after file-batch (which wants an empty folder) and before the delivery.
+- Step 6 is one call for the group: package.py preview <work>/out_g<k> --library <root> --plan <work>/plan_g<k>.json --in-place --run <work>/run.json --confirmed --commit "<Intake: k files (first file name and others)>"; in Chinese 「入库：<k> 个文件（<首个文件名>等）」.
+- Step 7 is one line for the group: <last n>/<total>: <k> files filed, searchable now (consolidation pending). In Chinese: <已处理数>/<总数>：本组 <k> 个已入库，可查询（待整合）.
+- Start the next group only after "pushed:"; never prepare two groups at once, since each starts from the index the last one wrote.
 
 ## Each item
 
-Number the items 1, 2, 3 in the order they are filed. Where commands run:
+Where commands run:
 
 1. Scan:
    python3 scripts/prep.py scan <original file> --library <library root> --work <work> --n <n> --max-heading-len <Table D>
@@ -29,7 +43,7 @@ Number the items 1, 2, 3 in the order they are filed. Where commands run:
 2. Clean: masking (step 2.2) and the term fixes the card lists (step 2.3), one place at a time in the body file, as in SKILL.md. Read only what these need: the lines the card points to, and for masking a search of the body for the class-A patterns of params.
 3. Place (step 1): from the card's outline and opening text, the file name, and the body's first section where these do not settle it. Topic expansion as in SKILL.md. In batch mode a new topic is used at once and recorded with batch_plan.py add --kind topic, as batches.md says, and the spec is rewritten at consolidation; outside batch mode the spec is rewritten at once and delivered with the item (rare, and the next items need it). In YAML mode map entities with meta.py entities as entity-yaml.md says; a new entity's page is written into <work>/out_<n>/<entities_dir>/ before step 5.
    Decide here whether the item is on the params close-reading list (by its type and the card; no reading for this).
-   Missing date: when params ask for a date taken from the material (a document date, an event date) and neither the material nor this conversation gives one, ask once before writing, as a choice: the dates the conversation makes likely (today, a date the user mentioned) and "Not known, leave it empty" (「不知道，空着」), with free text for any other date. Every item of the run that lacks it goes into the same question. The answer is written into the head with the note params use for a date not taken from the material (for example "date given by the user"); left empty, the line is left out as before. This keeps one commit per item instead of a second commit to add the date later. Never fill in a date the user did not give.
+   Missing date: when params ask for a date taken from the material (a document date, an event date) and neither the material nor this conversation gives one, ask once before writing, as a choice: the dates the conversation makes likely (today, a date the user mentioned) and "Not known, leave it empty" (「不知道，空着」), with free text for any other date. Every item of the run that lacks it goes into the same question. The answer is written into the head with the note params use for a date not taken from the material (for example "date given by the user"); left empty, the line is left out as before. This saves a second commit to add the date later. Never fill in a date the user did not give.
 4. Head: write <work>/head_<n>.md with the metadata only (front matter per entity-yaml.md, or the text header of params) and any section labels params put before the body. No key conclusions.
 5. File:
    python3 scripts/prep.py file --n <n> --library <root> --work <work> --partition <nn> --topic "<topic>" --type "<type>" --title "<short title>" --orig "<source file name>" --source <original file> [--close-read] [--same-version | --distinct] --backend github --max-len <Table D>
@@ -48,7 +62,7 @@ Without Python: do the same steps by hand: compare the source name with the inde
 
 ## Interruptions
 
-A run can stop between items. Every delivered item is in the library index with its content hash, so filing the same material again finds it as a duplicate upload and goes on with the rest. In batch mode, batch_plan.py next reports such files as "filed: <path> as <name>". An item stopped before its delivery left nothing in the library; prepare it again in a fresh work folder.
+A run can stop at any point. At most the current group (up to 10 items) has to be prepared again. Every delivered item is in the library index with its content hash, so filing the same material again finds it as a duplicate upload and goes on with the rest. In batch mode, batch_plan.py next reports such files as "filed: <path> as <name>". An item or group stopped before its delivery left nothing in the library; prepare it again in a fresh work folder.
 
 ## After the last item
 

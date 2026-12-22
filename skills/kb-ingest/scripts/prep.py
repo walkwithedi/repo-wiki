@@ -28,15 +28,17 @@ before the assistant places the items, and step 4, output and delivery preparati
       names and aliases it holds and the status-card lines that name them (in place of searching every
       name by hand), and a batch summary: duplicate uploads, items whose original must be read by
       hand, pictures against the image limit.
-  file-batch DECISIONS.json --library ROOT --work WORK --out OUT [--backend github|local] [--max-len N]
-      Full intake: files every decided item of a batch into one output folder. DECISIONS.json is a list
+  file-batch DECISIONS.json --library ROOT --work WORK --out OUT [--fast] [--backend github|local] [--max-len N]
+      Files every decided item of a batch into one output folder. DECISIONS.json is a list
       of {"n", "partition", "topic", "type", "title", "orig", "source" (optional), "same_version"
-      (optional), "distinct" (optional)}; WORK/head_N.md (metadata, section labels and key conclusions)
+      (optional), "distinct" (optional), "close_read" (optional, --fast)}; WORK/head_N.md (metadata, section labels and key conclusions)
       and WORK/body_N.md must exist. Every name is built and checked first (too long, already in the
       index without same_version, a possible version family without distinct, with an indexed file or
-      among the batch's own items, two items with one name): any problem lists every item to decide and writes
+      among the batch's own items, two items with one name or one content): any problem lists every item to decide and writes
       nothing. Then each topic file is assembled into OUT, the index copy in WORK is updated (only when
-      every item passed) and written into OUT. No consolidation queue, no readme: write the readme by
+      every item passed) and written into OUT. With --fast (fast intake, a group of items delivered
+      together) it also adds the pending mark to close_read items, updates the consolidation queue copy
+      and writes queue and readme into OUT, ready for package.py preview. Without it: no consolidation queue, no readme: write the readme by
       the params sections, add entity pages and rewritten summary files, then package.py preview.
 
 The scripts it runs are the ones next to it; their own rules apply unchanged. Nothing in the library
@@ -424,6 +426,25 @@ def readme(lang, name, orig, close, same):
         "4. Library files read", "   file index; spec (term table)", ""])
 
 
+def readme_batch(lang, plan, close):
+    """One readme for a group of fast-intake items; plan rows as in cmd_file_batch, close the close-read names."""
+    def rows(same, text):
+        return [text.format(p[1], p[2]) for p in plan if p[4] == same]
+    if lang == "zh":
+        return "\n".join(["1. 新增文件", *(rows(False, "   {}（来自 {}）") or ["   无"]),
+                          "2. 更新文件", *(rows(True, "   {}（同名新版本，来自 {}）") or ["   无"]),
+                          "   文件索引；待整合清单",
+                          "3. 变更", "   快速入库：关键结论与状态卡核对留待整合",
+                          *([f"   在精读清单上：{'；'.join(close)}"] if close else []),
+                          "4. 读取的库文件", "   文件索引；规范（术语表）", ""])
+    return "\n".join(["1. New files", *(rows(False, "   {} (from {})") or ["   none"]),
+                      "2. Updated files", *(rows(True, "   {} (same-name new version, from {})") or ["   none"]),
+                      "   file index; consolidation queue",
+                      "3. Changes", "   Fast intake: key conclusions and the status-card check wait for consolidation",
+                      *([f"   on the close-reading list: {'; '.join(close)}"] if close else []),
+                      "4. Library files read", "   file index; spec (term table)", ""])
+
+
 def cmd_file(a):
     cfg = load(a.library)
     root, names, lang = library_root(cfg), cfg["names"], lang_of(cfg)
@@ -526,9 +547,9 @@ def cmd_file(a):
 # ---------- file-batch (full intake) ----------
 
 def cmd_file_batch(a):
-    """Full intake of one batch: every decided item assembled into one output folder, one index."""
+    """Every decided item of a batch assembled into one output folder, one index; with --fast one queue too."""
     cfg = load(a.library)
-    root, names = library_root(cfg), cfg["names"]
+    root, names, lang = library_root(cfg), cfg["names"], lang_of(cfg)
     try:
         with open(a.decisions, encoding="utf-8") as f:
             items = json.load(f)
@@ -547,7 +568,7 @@ def cmd_file_batch(a):
         return 3
 
     # Round 1: every check before anything is written, so a refusal leaves nothing half done.
-    plan, problems, seen, batch = [], [], {}, []
+    plan, problems, seen, batch, contents, close = [], [], {}, [], {}, set()
     families = distincts = 0
     for it in items:
         try:
@@ -598,6 +619,14 @@ def cmd_file_batch(a):
         if source and not os.path.isfile(source):
             problems.append(f"item {n}: source not found: {source}")
             continue
+        content = index_tool.file_hash(source) if source else None
+        if content and content in contents:
+            problems.append(f"item {n}: same content as item {contents[content]} (a duplicate upload: drop one)")
+            continue
+        if content:
+            contents[content] = n
+        if a.fast and it.get("close_read"):
+            close.add(name)
         plan.append((n, name, fields["orig"], source, same, head_p, body_p))
     # Versions of one material among the batch's own new names: the index does not hold them yet, so
     # compare the items with each other; two or more not filed as distinct would enter together.
@@ -635,6 +664,14 @@ def cmd_file_batch(a):
     try:
         for n, name, orig, source, same, head_p, body_p in plan:
             target = os.path.join(a.out, name)
+            if name in close:
+                with open(head_p, encoding="utf-8") as f:
+                    head = f.read().replace("\r\n", "\n")
+                if PENDING_MARK not in head:
+                    head = head.rstrip("\n") + "\n\n" + PENDING_MARK + "\n"
+                head_p = os.path.join(a.work, f"head_{n}.ready.md")
+                with open(head_p, "w", encoding="utf-8", newline="\n") as f:
+                    f.write(head)
             asm = ["assemble.py", head_p, body_p, target]
             if source and kbconf.keeps_sources(cfg, a.backend):
                 asm += ["--source", source, "--sources-dir", os.path.join(a.out, names["sources_dir"]),
@@ -649,7 +686,8 @@ def cmd_file_batch(a):
             if code:
                 raise RuntimeError(f"item {n}: index {idx[0]} failed: {out.strip()}")
             lines.append(f"  {'~' if same else '+'} {name} (from {orig}{', same-name new version' if same else ''})")
-        today = kbconf.now(cfg["timezone"]).strftime("%Y-%m-%d")
+        now = kbconf.now(cfg["timezone"])
+        today = now.strftime("%Y-%m-%d")
         code, out = run("index_tool.py", "write", tmp_index, "--out", os.path.join(a.out, names["index"]),
                         "--date", today)
         if code:
@@ -664,10 +702,26 @@ def cmd_file_batch(a):
         print("Result: nothing kept; the index copy is unchanged.")
         return 3
     os.replace(tmp_index, index)
+    if a.fast:
+        queue = work_copy(a.work, root, names["consolidation_queue"]) or \
+            os.path.join(a.work, names["consolidation_queue"])
+        filed = {p[1] for p in plan}
+        q = [ln for ln in queue_lines(queue, lang) if not any(ln.startswith(f"| {n} |") for n in filed)]
+        q += [queue_row(name, orig, now.strftime("%Y-%m-%d %H:%M"), name in close, lang)
+              for _, name, orig, *_ in plan]
+        for p, text in ((queue, "\n".join(q) + "\n"),
+                        (os.path.join(a.out, names["consolidation_queue"]), "\n".join(q) + "\n"),
+                        (os.path.join(a.out, names["readme"]), readme_batch(lang, plan, sorted(close)))):
+            with open(p, "w", encoding="utf-8", newline="\n") as f:
+                f.write(text)
     new = sum(1 for p in plan if not p[4])
     print(f"=== Batch filed into {a.out} ===")
     print("\n".join(lines))
     print(f"index: {new} added, {len(plan) - new} updated -> {os.path.join(a.out, names['index'])}")
+    if a.fast:
+        print(f"queued: {len(plan)} ({len(close)} close-read)")
+        print(f"ready: {a.out} -> package.py preview with --run")
+        return 0
     print("next: entity pages and rewritten summary files into the same folder, the readme (params sections), "
           "then package.py preview")
     return 0
@@ -715,6 +769,8 @@ def main():
     p.add_argument("--library", required=True)
     p.add_argument("--work", required=True)
     p.add_argument("--out", required=True, help="output folder of this batch, empty or new")
+    p.add_argument("--fast", action="store_true", help="fast intake: also write the consolidation queue, the "
+                                                       "pending marks and the readme")
     p.add_argument("--backend", choices=["github", "local"], default="github")
     p.add_argument("--max-len", type=int, default=0, help="Table D file name limit")
     kbusage.add_args(ap)
