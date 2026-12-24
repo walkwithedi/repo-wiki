@@ -2,6 +2,17 @@
 
 Releases follow the "Version:" line of the three SKILL.md files; merging a version change to main publishes v<version> (.github/workflows/release.yml).
 
+## 3.25.0
+
+Intake can read the pictures, drawings and scans that converted text lacks, from the source files a converter packs with it, and adds them to the filed entries. kb-query and kb-note change only their version line.
+
+Source files that come with converted text
+- A zip, or a folder it was unpacked into, that holds `list.csv` (`清单.csv`) with the columns "File in the zip" and "Source path" is taken as such a package. Its Markdown is filed first, as usual; then the entry of each listed source file is found, and what the text lacks is written at the end of that document in the entry. The source files themselves are never filed. The rules are in the new `references/sources.md`.
+- The new script `sources.py` does the mechanical part. `open` unpacks one or more zips, refuses names that would leave the folder and links, and lists the Markdown, chat tables and source files. `match` finds the entries by the content hash in the file index, then the source path written in the entry, then a source file name that only one entry has. `links` prints the shapes of a docx, pptx or xlsx and which shape each connector joins, in which direction. `add` builds the delivery.
+- `add` only adds: when a line of the entry would change or be lost, nothing is written. A comment with the source file's hash marks what was added, so giving the same package again goes on with what is left.
+- A source file that fits several entries or none is listed for the user to decide, never guessed. When the pictures, or the files to read, exceed `convert.image_limit`, the user is asked once whether to read all, some or none.
+- What cannot be made out is written as illegible, and personal data of customers in a picture is left out, naming only the field.
+
 ## 3.24.0
 
 Queries with Latin or numeric keywords search large libraries faster, a question and its answer in neighbouring chat messages are found together, and fast intake delivers several files in groups of up to 10. kb-note changes only the shared references and its version line.
