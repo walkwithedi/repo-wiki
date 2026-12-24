@@ -5,6 +5,7 @@ Filing a large folder in one pass is slow, and the user sees nothing for a long 
 ## When
 
 - The material is files or folders on disk (a named path, or uploads the environment keeps on disk) and commands can run. Uploads and pasted text are filed as usual.
+- A package of converted text with source files (references/sources.md) is opened first; the plan takes the "md:" paths it prints, not the zip.
 - Run the plan below for every such intake. When it reports one batch, there is no batch mode: file the material as usual. With two or more batches, batch mode applies whether the user chose everything or only part of it.
 - Material can come from several folders and files anywhere; give plan every path in one call. Each intake chooses its own material; nothing is remembered from the last one.
 - A run is already open: before planning, check for the progress file in the work folder. "Continue intake" ("继续入库") always means: continue the open run. When the user brings new material while the run has pending batches, say in one line how far it got and ask once, as a choice:

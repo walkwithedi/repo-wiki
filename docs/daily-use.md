@@ -37,6 +37,8 @@ Until a file is consolidated, the status card may not reflect it. Answers that r
 
 Material is read where it is and never moved, changed or committed: only the cleaned library files are. In a local session, name the files or folders on your computer; many files are planned into batches. In any session, pasted text works, and attached files where your Claude Code app accepts them. On a phone, notes and questions are the natural fit; file large piles of documents from a computer.
 
+Converted text can come with its source files: a zip or folder with a `list.csv` that names, for each source file, the document it belongs to. The text is filed first; then the pictures, flow charts and scanned pages in the source files are read and added to the filed documents. You are asked first when there are many pictures, and when a source file fits no document or several.
+
 ## A rhythm that works
 
 - File material when it arrives; the library is searchable at once.

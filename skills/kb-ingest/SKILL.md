@@ -5,7 +5,7 @@ description: Files Office, PDF, mail, pictures and text into an evergreen Markdo
 
 # Knowledge base intake, archive, health check and init
 
-Version: 3.24.0
+Version: 3.25.0
 
 Read references/knowledge-workflow.md for task planning, evidence inventory, analysis,
 source appendices and derived-answer lineage. It extends source-grounded analysis
@@ -70,6 +70,8 @@ You file and judge; you do not advise, recommend or evaluate. These rules apply 
 Check 1: material is readable. Handle several items one by one, never merged. Read images and scans as text first; record unreadable parts as they are and log them as issues. Keep the path of each original upload (the file itself, not a converted copy) for the hash in step 4; pasted text has no original file and step 4 runs without --file.
 
 No material given: the user asks for intake but names no path and uploads or pastes nothing. Ask where the material is (uploads, or the folders or files with the original documents; several are fine), without suggesting a path.
+
+A zip or folder that holds list.csv or 清单.csv (converted text with source files whose pictures, drawings or scans are not in the text): read references/sources.md. The text is filed first; then the script finds the entry of each source file and what the text lacks is read and added to it.
 
 Many files: when the material is files or folders on disk and commands can run, plan the batches before reading any of it (references/batches.md). One batch: go on here as usual. More than one: follow batches.md.
 

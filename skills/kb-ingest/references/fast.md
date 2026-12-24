@@ -67,4 +67,5 @@ A run can stop at any point. At most the current group (up to 10 items) has to b
 ## After the last item
 
 1. Run summary in a few lines: items filed, duplicates, renamed to distinguish (old name, new name, reason), new versions, topics and entities added (please review), anything to check by hand.
+   When the material came with source files (references/sources.md), do its sections 2 to 5 now, before the next question.
 2. Then ask once, as a choice: Consolidate now (recommended) / Later. In Chinese: 「这次入库的 <n> 个文件还没整合：关键结论和状态卡都还没更新。现在整合吗？」 with 现在整合 / 稍后再说. Later: the queue keeps them, and the next conversation reminds (references/config.md, section 5).
