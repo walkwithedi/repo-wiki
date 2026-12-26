@@ -85,6 +85,6 @@ A name of a person, department or project written inconsistently; an unusual doc
 ## Readme (four sections)
 
 1. New files
-2. Updated files (the file index always; the spec when rewritten for expansion, new entities or Table F additions)
+2. Updated files (the file index when it changed; the spec when rewritten for expansion, new entities or Table F additions)
 3. Changes (three to five lines; new entities and updated entity pages; "Topics added this run (please review)" with partition, topic, source, reason and that the user may move or undo it)
 4. Library files read (and why any optional file was not read)

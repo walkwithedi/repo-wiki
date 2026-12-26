@@ -7,6 +7,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 BASE = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(BASE / 'shared/scripts'))
@@ -94,6 +95,37 @@ class StoreTests(unittest.TestCase):
         self.assertEqual((out / '02_Sample_Minutes_A.md').read_bytes(), before)
         self.assertEqual(len(a['pending']), 1)
         self.assertEqual(len(a['entities']), 0)
+
+    def test_registering_more_files_does_not_copy_the_state_more_often(self):
+        out = self.work / 'out'; out.mkdir(parents=True)
+
+        def whole_state_copies(files):
+            for i in range(files):
+                (out / f'02_Sample_Minutes_{i}.md').write_text(f'text {i}')
+            real, copies = m.deepcopy, []
+
+            def spy(value, *rest):
+                if isinstance(value, dict) and 'sources' in value:
+                    copies.append(1)
+                return real(value, *rest)
+            with mock.patch.object(m, 'deepcopy', spy):
+                state = entity_intake.prepare_output(self.root, out)
+            self.assertEqual(sorted(x['path'] for x in state['sources'].values()),
+                             [f'02_Sample_Minutes_{i}.md' for i in range(files)])
+            return len(copies)
+        self.assertEqual(whole_state_copies(1), whole_state_copies(9))
+
+    def test_a_refused_batch_is_counted_and_changes_nothing(self):
+        out = self.work / 'out'; out.mkdir(parents=True)
+        (out / 'sample.md').write_text(MAIL_SOURCE)
+        good = self.batch()
+        stale = dict(self.batch(), version='0' * 64, candidates=[
+            {'key': 'c', 'name': '示例人物丙', 'decision': 'create', 'identity_evidence': 'section:c'}], facts=[], relations=[])
+        (self.work / 'entity-extractions.json').write_text(json.dumps([good, stale]))
+        report = {}
+        state = entity_intake.prepare_output(self.root, out, report)
+        self.assertEqual(report, {'batches': 2, 'refused': 1})
+        self.assertEqual({e['name'] for e in state['entities'].values()}, {'示例人物甲', '示例组织'})
 
     def test_inventory_dry_run_existing_page_and_batch_idempotence(self):
         (self.root / 'Entities').mkdir()

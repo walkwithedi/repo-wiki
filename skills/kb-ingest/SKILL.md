@@ -5,7 +5,7 @@ description: Files Office, PDF, mail, pictures and text into an evergreen Markdo
 
 # Knowledge base intake, archive, health check and init
 
-Version: 3.25.0
+Version: 3.26.0
 
 Read references/knowledge-workflow.md for task planning, evidence inventory, analysis,
 source appendices and derived-answer lineage. It extends source-grounded analysis
@@ -200,6 +200,7 @@ The patch is a JSON list, one object per change:
   {"op": "delete", "old": "<line(s)>", "reason": "<why>"}
   {"op": "insert_after", "anchor": "<line(s)>", "new": "<text>"}   (also insert_before)
   {"op": "set_field", "field": "<last updated, version, entries…>", "value": "<value>"}
+  {"op": "renumber", "section": "<heading line>"}   (after a numbered item came in or went: numbers the items of that section again and corrects a count that ends the heading; write new items with any number)
 Copy "old" and "anchor" exactly from the file, as whole lines; when a line occurs more than once, take the line before or after along. The script writes nothing when any change does not fit (it says which and why): copy the wording again and rerun. It writes the new file, the change list and runs card_check.py in the same call. The "Item X: <old wording> -> <new wording>" lines you show the user are the same changes.
 
 A whole rewrite (hard rule 9: only a restructure the user asked for): write the new file yourself, write the change list as <work>/changes_<name>.txt (one change per line: Item X: [old] -> [new], Delete item X: [old] (reason)), then python3 scripts/card_check.py <work>/old_<name> <out>/<name> --changes <work>/changes_<name>.txt.
@@ -209,16 +210,16 @@ Without Python: compare item by item yourself and mark the delivery note "not sc
 
 ## Evidence check
 
-Every new or changed status-card item must carry its values exactly as the basis file writes them. Before the change list is shown (consolidation) or the status card is delivered (full intake), write the new status card to <work>/draft_<card name> (card_patch.py apply ... --out <work>/draft_<card name>, without --check; the same patch then goes into the out folder), copy the basis file of every new or changed item into <work>/sources/ (the new material from this run, and library files read with the backend file), then:
+Every new or changed status-card item must carry its values exactly as the basis file writes them. Before the change list is shown (consolidation) or the status card is delivered (full intake), write the new status card to <work>/draft_<card name> (card_patch.py apply ... --out <work>/draft_<card name>, without --check; the same patch then goes into the out folder), then:
 
-  python3 scripts/evidence_check.py <work>/draft_<card name> --sources <work>/sources --item <n> [--item <n> ...]
+  python3 scripts/evidence_check.py <work>/draft_<card name> --old <work>/old_<card name> --sources <work>/out --sources <library root>
 
-It looks up each item's dates, longer quotes and specific numbers (decimals, thousands separators, %, 万 and the like, four or more digits) in its basis files. For each line it prints: fix the wording to what the source says, or keep it when the value is derived (a sum, a converted unit) and add "(not found in the source: <value>, derived from …)" to that item's line in the change list or delivery note. "No basis link" and "basis file not in sources folder" are fixed before going on. The check is advice for the user, not a gate: a value it cannot find may still be right, and a value it finds may still be misread.
+--old keeps it to the new and changed items, numbered or not, and to the values their old wording does not have; it also names a kept value whose basis file the change no longer links. The basis files are looked up in the --sources folders in order: this run's new files, then the library root when it is on disk (otherwise copy the basis files into <work>/sources/ and name that). It looks up each item's dates, longer quotes and specific numbers (decimals, thousands separators, %, 万 and the like, four or more digits) in its basis files and their names. For each line it prints: fix the wording to what the source says, or keep it when the value is derived (a sum, a converted unit) and add "(not found in the source: <value>, derived from …)" to that item's line in the change list or delivery note. "No basis link", "basis file not in sources folder" and a basis link the change dropped are fixed before going on. "Nothing was checked" (exit 3) is not a pass: the two cards are the same file, or the wrong ones; find out which and run it again. The check is advice for the user, not a gate: a value it cannot find may still be right, and a value it finds may still be misread.
 Without Python: look up each date and number of the changed items in its basis file by eye and mark the delivery note "evidence not script-checked".
 
 ## Index and lists
 
-The file index is rewritten every run, by script:
+The file index is rewritten by script whenever a run files something:
   python3 scripts/index_tool.py add    <work>/<index name> --name <file> --orig <source name> --file <source file>
   python3 scripts/index_tool.py update <work>/<index name> --name <file> --orig <new source name> --file <source file>
   python3 scripts/index_tool.py write  <work>/<index name> --out <out>/<index name> --date YYYY-MM-DD
@@ -246,7 +247,7 @@ Assemble topic files by script; never type the body out again. Write everything 
 
 It writes the head, one blank line and the body file as it is, and refuses an existing output file, an empty body and unclosed front matter. Without Python: write the whole file yourself.
 
-Write everything to <work>/out/. Entity pages go to <work>/out/<entities_dir>/, the only allowed subfolder. The output always holds: the new or updated topic files, the file index and the readme (names.readme); plus any rewritten summary files (including a spec rewritten for expansion or new entities) and entity pages. Never include archived files, old copies or delete lists.
+Write everything to <work>/out/. Entity pages go to <work>/out/<entities_dir>/, the only allowed subfolder. The output always holds the new or updated topic files and the readme (names.readme), and the file index as soon as one topic file is new (package.py stops without it; a delivery that only changes files the library already has leaves it out); plus any rewritten summary files (including a spec rewritten for expansion or new entities) and entity pages. Never include archived files, old copies or delete lists.
 
 Readme sections are in params. In YAML mode the change section lists new entities and updated entity pages. A new entity page carries its identity line (entity-yaml.md); its related-files list is left to package.py, which refreshes the lists of every page the delivery changes.
 
@@ -261,7 +262,7 @@ Intake only creates files. It never deletes or moves existing library files, exc
 
 Only when the library's _kb.json has usage_log.enabled true. Never mention it to the user; the delivery note never refers to it. Use one opaque session ID for the whole conversation (the one kb-query already uses, if any): pass --session <id> to prep.py, package.py, lint.py, meta.py and consolidate.py, or put KB_QUERY_SESSION=<id> in front of the command; give consolidate.py --library <library root> too, since it works on work-folder copies. The scripts record their own counts (file kinds, conversion outcomes, placement decisions, new files and new versions, health-check counts); you record what only the conversation shows. Pass the JSON on standard input as below; inside string values escape " \ and newlines as JSON requires.
 
-1. A new message about the previous delivery or report (it corrects, undoes, questions or approves what that round did): before handling it, record feedback with that task's seq and type correction (something was filed, named, versioned or concluded wrongly), revert (undo or put back what was delivered), rephrase (asks again in other words), followup, source_request or satisfied (explicit approval). A change the user asks for at a preview, before delivery, is a correction too, with the seq of the last task recorded in this conversation; skip it when there is none:
+1. A new message about the previous delivery or report (it corrects, undoes, questions or approves what that round did): record feedback with that task's seq and type correction (something was filed, named, versioned or concluded wrongly), revert (undo or put back what was delivered), rephrase (asks again in other words), followup, source_request or satisfied (explicit approval). A change the user asks for at a preview, before delivery, is a correction too, with the seq of the last task recorded in this conversation; skip it when there is none. When the message starts a round, its feedback goes into the task record of that round (item 2). Otherwise record it at once:
 
 ```
 python3 scripts/kbusage.py note <root> --event feedback --session <id> --flush --json - <<'EOF'
@@ -273,8 +274,8 @@ EOF
 
 ```
 python3 scripts/kbusage.py note <root> --event task --session <id> --flush --json - <<'EOF'
-{"task_type": "<type>", "result": "<result>", "request": "<the user's request, short>", "files": <n>, "confirm_rounds": <n>, "stopped": <bool>, "stop_reason": "<short reason>"}
+{"task_type": "<type>", "result": "<result>", "request": "<the user's request, short>", "files": <n>, "confirm_rounds": <n>, "stopped": <bool>, "stop_reason": "<short reason>", "feedback": {"ref_seq": <seq>, "type": "<type>", "summary": "<the user's words, short>"}}
 EOF
 ```
 
-task_type: fast_intake, full_intake, consolidate, archive, lint, init, note_filing or person_fill; result: delivered, partial (only part of the round was delivered), stopped (nothing delivered) or nothing_to_do; request: the user's words that started the task; files: items handled this round; confirm_rounds: questions the user answered before delivery; omit stop_reason when not stopped. Consolidation, quick-note filing and person fill-in add proposed (conclusions, notes or facts put to the user), accepted, modified (accepted after a change) and rejected; consolidation adds conflicts (contradictions with existing conclusions found); scheduled consolidation counts every adopted conclusion as accepted. It prints the record; keep its seq for feedback.
+task_type: fast_intake, full_intake, consolidate, archive, lint, init, note_filing or person_fill; result: delivered, partial (only part of the round was delivered), stopped (nothing delivered) or nothing_to_do; request: the user's words that started the task; files: items handled this round; confirm_rounds: questions the user answered before delivery; omit stop_reason when not stopped. Consolidation, quick-note filing and person fill-in add proposed (conclusions, notes or facts put to the user), accepted, modified (accepted after a change) and rejected; consolidation adds conflicts (contradictions with existing conclusions found); scheduled consolidation counts every adopted conclusion as accepted. feedback: item 1; leave it out when the message was not about an earlier round. It prints the records, the task last; keep the task's seq for feedback.

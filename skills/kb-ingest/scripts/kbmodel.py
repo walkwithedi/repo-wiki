@@ -125,8 +125,9 @@ def refresh_status(state):
                     a['verification_status'] = b['verification_status'] = 'CONFLICTED'
 
 
-def integrate(state, batch):
-    """Return new state, leaving input unchanged on validation failure.
+def integrate(state, batch, in_place=False):
+    """Return new state, leaving input unchanged on validation failure. in_place=True changes state itself
+    instead of a copy of it: for a caller that owns state and registers a source without extracted content.
 
     batch: source_id/version/observed_at plus candidates, facts and relations.
     Candidate keys are source-local, stable across retries. Explicit decisions can
@@ -135,10 +136,10 @@ def integrate(state, batch):
     """
     if state.get('schema') != SCHEMA:
         raise ValueError('unsupported schema')
-    out = deepcopy(state)
     sid, ver = batch['source_id'], batch['version']
     if not sid or not ver:
         raise ValueError('source identity/version required')
+    out = state if in_place else deepcopy(state)
     out.setdefault('resolutions', {})
     out.setdefault('issues', {})
     prior_source = out['sources'].get(sid)

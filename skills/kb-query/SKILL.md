@@ -5,7 +5,7 @@ description: Answers questions from the user's Markdown knowledge base in a GitH
 
 # Knowledge base questions
 
-Version: 3.25.0
+Version: 3.26.0
 
 Read references/knowledge-workflow.md for task planning, evidence inventory, analysis,
 source appendices and derived-answer lineage. It extends source-grounded analysis
@@ -114,7 +114,7 @@ When the registry sets preferences.citations to on_request (references/config.md
 
 Only for a local library whose _kb.json has usage_log.enabled true. Never mention it to the user; the answer text never refers to it. <id> is the --session ID of Step 3. Pass the JSON on standard input as below; inside string values escape " \ and newlines as JSON requires.
 
-1. A new message about the previous answer: before handling it, record feedback in each library that got an answer note, with that library's seq, and type source_request (asks where it came from), correction, rephrase (asks again in other words), followup or satisfied (explicit approval):
+1. A new message about the previous answer: record feedback in each library that got an answer note, with that library's seq, and type source_request (asks where it came from), correction, rephrase (asks again in other words), followup or satisfied (explicit approval). For a library searched again for this message it goes into the answer note (item 2). Otherwise record it at once:
 
 ```
 python3 scripts/kbusage.py note <root> --event feedback --session <id> --flush --json - <<'EOF'
@@ -126,8 +126,8 @@ EOF
 
 ```
 python3 scripts/kbusage.py note <root> --event answer --session <id> --flush --json - <<'EOF'
-{"result": "<result>", "question": "<the user's question>", "searches": <n>, "final_mode": "<L1-L4>", "escalated": <bool>, "basis_files": <n>, "used_notes": <bool>, "used_snapshot": <bool>, "conflict": <bool>}
+{"result": "<result>", "question": "<the user's question>", "searches": <n>, "final_mode": "<L1-L4>", "escalated": <bool>, "basis_files": <n>, "used_notes": <bool>, "used_snapshot": <bool>, "conflict": <bool>, "feedback": {"ref_seq": <seq>, "type": "<type>", "summary": "<the user's words, short>"}}
 EOF
 ```
 
-result: answered, partial, coverage_incomplete, not_found or no_search; searches: kbquery.py calls this round; basis_files: basis files the answer rests on. It prints the record; keep its seq.
+result: answered, partial, coverage_incomplete, not_found or no_search; searches: kbquery.py calls this round; basis_files: basis files the answer rests on; feedback: item 1, left out when the message was not about an earlier answer. It prints the records, the answer last; keep the answer's seq.

@@ -12,9 +12,11 @@ intake does not register one, kbentity pending does not select one (it reports
 non_email_groups), and integrate refuses candidates and identity decisions for them. The one
 exception is "Person fill-in" below: user-confirmed facts and relations for people whose
 identity is already confirmed.
-`kbentity.py retire-non-email ROOT --work WORK` prepares a plan that drops source-review tasks
-of existing non-mail sources (candidates, entities and facts stay); apply it like any plan,
-after the user agreed, and commit it on its own.
+`kbentity.py retire-non-email ROOT --work WORK` prepares a plan that drops what earlier versions left
+open for them: source-review tasks, and the bare name mentions a historical migration noted, also those
+of files that are gone (`--kind tasks` or `--kind mentions` drops one kind only). Other candidates,
+entities, facts and relations stay. It prints the numbers; apply it like any plan, after the user agreed
+to them, and commit it on its own.
 
 Within mail sources every clearly distinguishable natural person warrants a lightweight identity; the older
 "worth its own page" condition does not apply to people. Bare names remain candidates.
@@ -41,7 +43,10 @@ Relation: candidate/subject_id, predicate, object_candidate/object_id, validity 
 Preserve supporting source text in the raw file; never invent a timestamp or identity match.
 
 The preview hook integrates batches idempotently, refreshes normalized relations and profiles,
-checks card conflicts and includes record JSON with the same delivery. Unresolved candidates
+checks card conflicts and includes record JSON with the same delivery. A batch it cannot use (made for
+another version of the file, malformed, people from a file that is no mail) is refused, its source and
+task kept: the preview says how many, the log why. Make those batches again and rerun the preview before
+delivering. Unresolved candidates
 retain proposed facts for review. Integration tasks are removed only when their source batch
 has been processed; issues and unresolved candidates remain. After successful push, run
 kbentity.py check ROOT and record anonymous counts. kbfind updates the disposable index lazily
@@ -54,7 +59,7 @@ remove facts still supported elsewhere. A failed consistency check blocks declar
 Historical migration: entity_migrate.py ROOT --work PRIVATE_WORK --inventory or --dry-run
 scans eligible root material and existing entity pages. Reports distinguish identity anchors,
 mentions, same-name groups and body-only semantic coverage. --offset N --limit N selects a
-bounded anchor batch. It prepares but never applies by default. Review private candidates,
+bounded anchor batch (retire-non-email then drops the mentions it notes for files that are no mail). It prepares but never applies by default. Review private candidates,
 apply the plan, validate, commit/push a separate batch, and persist the private checkpoint.
 Resume by next_offset; retry the same offset safely. Rollback uses hash guards. Do not present
 structural counts as exhaustive people extraction; body-only identities remain a stated queue.
@@ -92,8 +97,12 @@ support. A fact that contradicts the status card becomes an issue as above, neve
 
 ## Pending-only maintenance and completion
 
-Mail extraction is scripted: after `kbentity.py pending ROOT --limit N --out PRIVATE_WORK/pending.json`,
-run `entity_email.py ROOT --pending PRIVATE_WORK/pending.json --out WORK/entity-extractions.json`.
+Mail extraction is scripted. For the mails of a delivery run it when their files are in OUT and before
+package.py: `entity_email.py ROOT --delivery OUT --out WORK/entity-extractions.json`. It extracts each in
+the version that is delivered; a batch made from the library's copy of a mail whose conclusions this round
+added would be refused. For mails that wait in the library run
+`kbentity.py pending ROOT --limit N --out PRIVATE_WORK/pending.json` first and pass
+`--pending PRIVATE_WORK/pending.json`, alone or together with --delivery.
 It pairs "name <address>" on one line (the address is the verified identifier), drops shared
 mailboxes and pairs whose address does not match a known surname, turns labelled contacts and
 signature lines into name-only candidates, and skips sources whose header pairs contradict the

@@ -142,9 +142,82 @@ class EmailOnlyWorkflowTests(unittest.TestCase):
         plan, _ = s.prepare(self.root, state, Path(self.tmp.name) / 'plan2'); s.execute(plan)
         self.assertEqual(s.pending_sources(self.root)['non_email_groups'], 1)
         retired, dropped = s.retire_non_email(self.root, s.load(self.root))
-        self.assertEqual(dropped, 1)
+        self.assertEqual(dropped, {'tasks': 1, 'mentions': 0})
         self.assertIn('mention', retired['pending'])
         self.assertTrue(any(t.get('body_review_required') for t in retired['pending'].values()))
+
+    def with_mentions(self):
+        """A delivered library whose store also holds mentions noted by the migration: of a mail, of another
+        file and of a file that is gone, beside a task of that other file."""
+        self.deliver()
+        state = s.load(self.root)
+        for key, path in (('mail', '02_Mail.md'), ('notes', '02_Notes.md'), ('gone', '02_Gone.md')):
+            state['pending'][key] = {'reason': 'mention-needs-identity-evidence', 'key': key, 'name': '张三',
+                                     'field': 'people', 'path': path, 'version': 'v1', 'known_page': False}
+        state['pending']['task'] = {'reason': 'legacy-source-awaits-semantic-integration', 'path': '02_Notes.md',
+                                    'version': 'v1', 'body_review_required': True}
+        plan, _ = s.prepare(self.root, state, Path(self.tmp.name) / 'plan2')
+        s.execute(plan)
+        return state
+
+    def test_retire_drops_bare_mentions_of_files_that_are_no_mail(self):
+        before = self.with_mentions()
+        after, dropped = s.retire_non_email(self.root, s.load(self.root))
+        self.assertEqual(dropped, {'tasks': 1, 'mentions': 2})
+        self.assertEqual(set(before['pending']) - set(after['pending']), {'notes', 'gone', 'task'})
+        self.assertEqual({k: v for k, v in after.items() if k != 'pending'},
+                         {k: v for k, v in before.items() if k != 'pending'})
+
+    def test_retire_can_be_limited_to_one_kind(self):
+        before = self.with_mentions()
+        work = Path(self.tmp.name) / 'retire'
+        p = subprocess.run([sys.executable, str(SCRIPTS / 'kbentity.py'), 'retire-non-email', str(self.root),
+                            '--kind', 'mentions', '--work', str(work)], capture_output=True, text=True)
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertEqual(json.loads(p.stdout.splitlines()[0]), {'retired': {'tasks': 0, 'mentions': 2}})
+        self.assertEqual(set(s.load(self.root)['pending']), set(before['pending']))  # a plan until it is applied
+        s.execute(work / 'entity-plan.json')
+        self.assertEqual(set(before['pending']) - set(s.load(self.root)['pending']), {'notes', 'gone'})
+
+    def extract(self, *args):
+        """Run entity_email.py for the delivery; returns its summary."""
+        p = subprocess.run([sys.executable, str(SCRIPTS / 'entity_email.py'), str(self.root), *map(str, args),
+                            '--out', str(self.out.parent / 'entity-extractions.json')], capture_output=True, text=True)
+        self.assertEqual(p.returncode, 0, p.stderr)
+        return json.loads(p.stdout)
+
+    def open_tasks(self, state):
+        """The versions of the mails that still wait for person extraction."""
+        return {t['version'] for t in state['pending'].values() if t.get('body_review_required')}
+
+    def test_mails_of_a_delivery_are_extracted_as_they_are_delivered(self):
+        self.deliver()
+        # a consolidation round adds the conclusions, so the library still holds an older version of the mail
+        (self.out / '02_Mail.md').write_text(MAIL.replace('正文。', '关键结论：示例。\n\n正文。'))
+        (self.out / '02_Second.md').write_text(MAIL.replace('张三 <zhangsan@', '王六 <wangliu@'))
+        self.assertEqual(self.extract('--delivery', self.out)['sources'], 2)
+        report = {}
+        state = entity_intake.prepare_output(self.root, self.out, report)
+        self.assertEqual(report, {'batches': 2, 'refused': 0})
+        delivered = {s.sha((self.out / n).read_bytes()) for n in ('02_Mail.md', '02_Second.md')}
+        self.assertFalse(self.open_tasks(state) & delivered)
+        emails = {e['identifiers'].get('email') for e in state['entities'].values()}
+        self.assertLessEqual({'zhangsan@example.com', 'wangliu@example.com'}, emails)
+
+    def test_waiting_mails_go_with_a_delivery_that_does_not_hold_them(self):
+        (self.out / '02_Waiting.md').write_text(MAIL.replace('张三 <zhangsan@', '王六 <wangliu@'))
+        self.deliver()
+        (self.root / '02_Waiting.md').write_text((self.out / '02_Waiting.md').read_text())
+        (self.out / '02_Waiting.md').unlink()
+        (self.out / '02_Mail.md').write_text(MAIL + '补充。\n')
+        pending = Path(self.tmp.name) / 'pending.json'
+        subprocess.run([sys.executable, str(SCRIPTS / 'kbentity.py'), 'pending', str(self.root), '--out', str(pending)],
+                       check=True, capture_output=True)
+        self.assertEqual(self.extract('--delivery', self.out, '--pending', pending)['sources'], 2)
+        report = {}
+        state = entity_intake.prepare_output(self.root, self.out, report)
+        self.assertEqual(report, {'batches': 2, 'refused': 0})
+        self.assertIn('wangliu@example.com', {e['identifiers'].get('email') for e in state['entities'].values()})
 
     def test_cli_integrate_refuses_non_mail_and_clears_completed_mail_task(self):
         self.deliver()

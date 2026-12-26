@@ -182,6 +182,33 @@ class UsageTests(unittest.TestCase):
         self.assertEqual(bad.returncode, 2)
         self.assertIn('invalid --json', bad.stderr)
 
+    def test_a_note_carries_the_feedback_on_the_round_before(self):
+        self.write_kb(usage_log={"enabled": True})
+        feedback = {"ref_seq": 3, "type": "satisfied", "summary": "fine"}
+        for event, fields in (("task", {"task_type": "consolidate", "result": "delivered"}),
+                              ("answer", {"result": "answered"})):
+            with self.subTest(event):
+                r = self.run_cli("note", "--event", event, "--session", "s1", "--json",
+                                 json.dumps({**fields, "feedback": feedback}))
+                self.assertEqual(r.returncode, 0, r.stderr)
+                before, note = self.spool_lines()[-2:]
+                self.assertEqual((before["event"], before["ref_seq"], before["type"], before["summary"]),
+                                 ("feedback", 3, "satisfied", "fine"))
+                self.assertEqual((note["event"], note["result"]), (event, fields["result"]))
+                self.assertNotIn("feedback", note)
+                self.assertEqual([json.loads(ln)["seq"] for ln in r.stdout.splitlines()], [before["seq"], note["seq"]])
+
+    def test_a_note_with_bad_feedback_records_nothing(self):
+        self.write_kb(usage_log={"enabled": True})
+        for feedback in ({"type": "satisfied"}, {"ref_seq": 1, "type": "nice"}, "satisfied", []):
+            r = self.run_cli("note", "--event", "task", "--session", "s1", "--json",
+                             json.dumps({"task_type": "lint", "result": "delivered", "feedback": feedback}))
+            self.assertEqual(r.returncode, 2, feedback)
+        r = self.run_cli("note", "--event", "feedback", "--session", "s1", "--json",
+                         json.dumps({"ref_seq": 1, "type": "satisfied", "feedback": {"ref_seq": 1, "type": "satisfied"}}))
+        self.assertEqual(r.returncode, 2)
+        self.assertFalse((kbusage.spool_dir(self.root) / kbusage.SPOOL_FILE).exists())
+
     def test_note_cli_disabled_is_silent(self):
         self.write_kb(usage_log=None)
         r = self.run_cli("note", "--event", "answer", "--json", '{"result": "answered"}')
@@ -769,6 +796,19 @@ class QueryEventTests(unittest.TestCase):
         self.assertEqual(ev['summary_hits'], {'status_card': 1, 'index': 1})
         self.assertEqual((ev['latest'], ev['entities']), (False, False))
 
+    @unittest.skipIf(os.name == 'nt', 'closed pipes are reported differently there')
+    def test_query_whose_reader_stops_early_is_no_failure(self):
+        r, w = os.pipe()
+        os.close(r)
+        try:
+            p = subprocess.run([sys.executable, str(SCRIPTS / 'kbquery.py'), str(self.root), '--q', '张三',
+                                '--session', 's1'], stdout=w, stderr=subprocess.PIPE, text=True)
+        finally:
+            os.close(w)
+        self.assertEqual(p.returncode, 0, p.stderr)
+        ev = self.events()[-1]
+        self.assertEqual((ev['exit_code'], ev['error'], ev['sources_hit']), (0, None, 2))
+
     def test_query_truncation_flags(self):
         for i in range(5):
             self.write(f'示例项目_附件{i}.md', f'# 附件\n\n张三提交了附件{i}。\n')
@@ -963,7 +1003,7 @@ class ScriptEventTests(unittest.TestCase):
         ev = self.last()
         self.assertEqual((ev['script'], ev['subcommand'], ev['exit_code']), ('package.py', 'preview', r.returncode))
         self.assertEqual(ev['check_errors'], {'other': 1})
-        self.assertEqual(set(ev['stages']), {'entity_ms', 'check_ms'})
+        self.assertEqual(set(ev['stages']), {'check_ms'})   # stopped before the entity stage
 
     def test_package_preview_check_error_kinds(self):
         out = self.base / 'out'
@@ -978,6 +1018,20 @@ class ScriptEventTests(unittest.TestCase):
         self.assertEqual(ev['check_errors'], {'missing_index': 1, 'missing_readme': 1, 'empty_file': 1,
                                               'not_md': 1, 'folder': 1})
         self.assertNotIn('空', json.dumps(ev, ensure_ascii=False))   # kinds only, no file names
+
+    def test_package_preview_refused_extraction_recorded(self):
+        out = self.base / 'work' / 'out'
+        out.mkdir(parents=True)
+        (out / '02_示例_通知_邮件.md').write_text('| 发件人 | 张三 |\n\n正文\n', encoding='utf-8')
+        (out / '01_索引.md').write_text('索引\n', encoding='utf-8')
+        (out / 'README.txt').write_text('说明\n', encoding='utf-8')
+        (out.parent / 'entity-extractions.json').write_text(json.dumps([{
+            'source_id': 'x', 'path': '02_示例_通知_邮件.md', 'version': '0' * 64, 'candidates': []}]), encoding='utf-8')
+        r = self.run_script('kb-ingest', 'package.py', '--session', 's1', 'preview', out, '--library', self.root,
+                            '--plan', self.base / 'plan.json', '--in-place')
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn('Entity extraction: 1 of 1 batches refused', r.stdout)
+        self.assertEqual(self.last()['extraction'], {'batches': 1, 'refused': 1})
 
     def test_package_preview_class_a_stop_recorded(self):
         raw = json.loads((self.root / '_kb.json').read_text(encoding='utf-8'))

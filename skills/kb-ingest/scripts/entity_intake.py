@@ -14,7 +14,10 @@ import entity_migrate
 import kbwork
 
 
-def prepare_output(root, out):
+def prepare_output(root, out, report=None):
+    """Register every new or changed topic file of out, integrate the extraction batches beside it and write
+    the records that change into out; returns the state. report, a dict when given, gets the number of
+    extraction batches and of those refused."""
     cfg, ent, folder = store.settings(root)
     root, out = Path(root), Path(out)
     state = store.load(root)
@@ -43,7 +46,8 @@ def prepare_output(root, out):
         old = state['sources'].get(sid)
         if old and old['version'] == version and old['active']:
             continue
-        state = model.integrate(state, {'source_id': sid, 'version': version, 'path': p.name})
+        # reconcile returned a copy of its own, so registering needs no further one for each file
+        state = model.integrate(state, {'source_id': sid, 'version': version, 'path': p.name}, in_place=True)
         state['sources'][sid]['kind'] = kbwork.source_kind(text)
         meta, end = entity_migrate.metadata(text)
         candidates = []
@@ -58,6 +62,7 @@ def prepare_output(root, out):
         state['pending'][task] = {'reason': 'source-awaits-semantic-integration', 'source_id': sid,
                                  'version': version, 'candidate_mentions': candidates, 'body_review_required': True}
         changed = True
+    refused = 0
     for batch in batches:
         try:
             p = store.safe(out, batch['path'])
@@ -70,7 +75,6 @@ def prepare_output(root, out):
             if not kbwork.is_email_source(text):
                 problem = model.non_mail_problem(state, batch)
                 if problem:
-                    logging.getLogger('entity_intake').warning('refused batch: %s', problem)
                     raise ValueError(problem)
             if kind == 'derived' and any(batch.get(key) for key in (
                     'candidates', 'facts', 'relations', 'pending_decisions', 'card_assertions')):
@@ -88,8 +92,12 @@ def prepare_output(root, out):
                     'source_id': batch['source_id'], 'path': batch['path'], 'version': batch['version'],
                     'body_review_required': True})
             changed = True
-        except (OSError, KeyError, ValueError, TypeError):
-            logging.getLogger('entity_intake').warning('extraction failed; preserving sources and retry tasks')
+        except (OSError, KeyError, ValueError, TypeError) as e:
+            refused += 1
+            logging.getLogger('entity_intake').warning('refused batch, its source and retry task are kept: %s',
+                                                       e if isinstance(e, ValueError) else type(e).__name__)
+    if report is not None:
+        report.update(batches=len(batches), refused=refused)
     if changed or (root / folder / 'state.json').exists():
         for rel, data in store.render(root, state).items():
             target = out / rel

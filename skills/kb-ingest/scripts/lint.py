@@ -46,6 +46,7 @@ from datetime import date, datetime
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import entity_pages  # noqa: E402
+import evidence_check  # noqa: E402
 import index_tool  # noqa: E402
 import kbconf  # noqa: E402
 import kbusage  # noqa: E402
@@ -57,7 +58,6 @@ EXPECTED = {"_kb.json", "_kb-params.md", "kb-libraries.json"}
 WIKI_RE = re.compile(r"\[\[([^\]|#]+)(?:#[^\]|]*)?(?:\|[^\]]*)?\]\]")
 MDLINK_RE = re.compile(r"\[[^\]]*\]\(([^)\s]+?\.md)(?:#[^)]*)?\)")
 BASIS_RE = re.compile(r"依据|basis|source", re.I)
-ITEM_RE = re.compile(r"^\s*(?:第\s*(\d+)\s*条|item\s*(\d+)|(\d+)\s*[.、．)）])", re.I)
 ISO_RE = re.compile(r"^\d{4}-\d{2}-\d{2}(?:[T ]\d{2}:\d{2}(?::\d{2})?)?$")
 NAME_YM = re.compile(r"(?<!\d)(20\d{2})[-_.年]?(0[1-9]|1[0-2]|[1-9](?=月))(?:月|(?!\d))")
 STAMP_RE = re.compile(r"\d{8}")
@@ -431,16 +431,14 @@ def run(lib, work, scope_all, days, max_sources, cap):
     # 13 status-card values
     if card_lines:
         items, bases = [], []
-        for line in card_lines:
-            m = ITEM_RE.match(line)
-            links = [x.strip() for x in WIKI_RE.findall(line)] + MDLINK_RE.findall(line)
-            if not (m and links):
+        for line_no, _, text in evidence_check.items("\n".join(card_lines)):
+            files = [stem + ".md" for stem in evidence_check.links(text)]
+            if not files:
                 continue
-            files = [x if x.endswith(".md") else x + ".md" for x in links]
-            if not all(f in lib.files or os.path.isfile(os.path.join(ent_dir, os.path.basename(f))) for f in files):
+            if not all(f in lib.files or os.path.isfile(os.path.join(ent_dir, f)) for f in files):
                 continue  # a broken link is check 6's; its values cannot be looked up
             if scope_all or any(f in scope for f in files):
-                items.append((next(g for g in m.groups() if g), files))
+                items.append((line_no, files))
                 bases += [f for f in files if f not in bases]
         sampled = len(bases) > max_sources
         if sampled:
@@ -454,15 +452,15 @@ def run(lib, work, scope_all, days, max_sources, cap):
             shutil.rmtree(lint_dir, ignore_errors=True)
             os.makedirs(src_dir)
             for f in bases:
-                for cand in (os.path.join(root, f), os.path.join(ent_dir, os.path.basename(f))):
+                for cand in (os.path.join(root, f), os.path.join(ent_dir, f)):
                     if os.path.isfile(cand):
-                        shutil.copy2(cand, os.path.join(src_dir, os.path.basename(f)))
+                        shutil.copy2(cand, os.path.join(src_dir, f))
                         break
             card_copy = os.path.join(lint_dir, lib.summary["status_card"])
             shutil.copy2(os.path.join(root, lib.summary["status_card"]), card_copy)
             args = [sys.executable, os.path.join(HERE, "evidence_check.py"), card_copy, "--sources", src_dir]
             for n in chosen:
-                args += ["--item", n]
+                args += ["--line", str(n)]
             p = subprocess.run(args, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True,
                                encoding="utf-8", errors="replace")
             report = [ln for ln in p.stdout.rstrip("\n").split("\n") if ln.strip()]
@@ -470,7 +468,7 @@ def run(lib, work, scope_all, days, max_sources, cap):
                        f"{len(bases)} basis files)")
             out += capped(report, cap * 2)
         else:
-            out.append("13. Status-card values: no numbered item with a basis link in scope")
+            out.append("13. Status-card values: no item with a basis link in scope")
     else:
         out.append("13. Status-card values: status card not found")
 

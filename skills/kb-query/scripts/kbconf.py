@@ -26,6 +26,7 @@ Subcommands (results on stdout, logs on stderr):
 Only the Python 3 standard library is used. Python 3.8 or newer.
 """
 import argparse
+import io
 import json
 import logging
 import os
@@ -119,11 +120,32 @@ DEFAULTS = {
 KNOWN_KEYS = set(DEFAULTS) | {"backend", "inbox", "notes", "usage_log"}
 
 
+class Output(io.FileIO):
+    """Standard output or error whose reader may stop early (head): what comes after goes nowhere and the run
+    goes on to its end. A delivery must not stop half-way because nobody reads its report any more."""
+
+    def write(self, data):
+        try:
+            return super().write(data)
+        except BrokenPipeError:
+            nowhere = os.open(os.devnull, os.O_WRONLY)
+            os.dup2(nowhere, self.fileno())
+            os.close(nowhere)
+            return super().write(data)
+
+
 def utf8_stdio():
-    """Windows consoles default to a legacy code page; library names may be CJK."""
-    for s in (sys.stdout, sys.stderr):
+    """Windows consoles default to a legacy code page; library names may be CJK. The streams become Output."""
+    for name in ("stdout", "stderr"):
+        s = getattr(sys, name)
         try:
             s.reconfigure(encoding="utf-8", errors="replace")
+            raw = getattr(s.buffer, "raw", s.buffer)  # unbuffered (python -u): the buffer is the file itself
+            if type(raw) is io.FileIO:
+                out = Output(raw.fileno(), "w", closefd=False)
+                setattr(sys, name, io.TextIOWrapper(out if raw is s.buffer else io.BufferedWriter(out),
+                                                    encoding="utf-8", errors="replace",
+                                                    line_buffering=s.line_buffering, write_through=s.write_through))
         except (AttributeError, ValueError):
             pass  # not a reconfigurable text stream (redirected or replaced); left as it is
 

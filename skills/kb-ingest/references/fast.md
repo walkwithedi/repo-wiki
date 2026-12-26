@@ -60,6 +60,18 @@ Where commands run:
 
 Without Python: do the same steps by hand: compare the source name with the index, clean by eye, write the head and the topic file, add the index row and the queue row (columns: file, source file, filed time, close-read yes or no; a close-read item gets the line <!-- kb:conclusions-pending --> at the end of its head, before the body), and deliver as the backend file says. Note "not script-checked" in the run summary.
 
+## Files already in the library folder
+
+Another assistant, a script or a person may put a file straight into the library folder. It is found by searches, but it has no metadata and no index row, and consolidation never sees it. In every scheduled run, and when a health check or the user points to such files, register them; name, place and text of the file stay as they are.
+
+1. python3 scripts/prep.py unregistered --library <library root>
+   "register:" files belong to a series that has a registered file (a daily log named by its date); that file's metadata is printed as the pattern for theirs. Files "left as it is" are only named: with the user present, ask what they are; a scheduled run leaves them alone.
+2. python3 scripts/prep.py scan-batch <library root>/<file> [...] as for a group, for the cards.
+3. Write <work>/head_<n>.md after the pattern: the same fields in the same order, each value taken from this file; leave out what it does not say. No term fixes and no masking: the text is not touched. Class-A data in it: tell the user; a scheduled run leaves the file out and names it in its notification.
+4. File and deliver them as a group of their own, each item with "in_place": true and the four parts of its present file name (no orig, no source; close_read as usual). file-batch takes the text from the library folder and stops at an item whose name is not in the folder or has an index row. Commit title: "<Register: k files>"; in Chinese 「补登记：<k> 个文件」.
+
+They then wait for consolidation like any other item.
+
 ## Interruptions
 
 A run can stop at any point. At most the current group (up to 10 items) has to be prepared again. Every delivered item is in the library index with its content hash, so filing the same material again finds it as a duplicate upload and goes on with the rest. In batch mode, batch_plan.py next reports such files as "filed: <path> as <name>". An item or group stopped before its delivery left nothing in the library; prepare it again in a fresh work folder.

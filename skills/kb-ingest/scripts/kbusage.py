@@ -25,7 +25,8 @@ less than SESSION_INHERIT seconds ago (and carries "session_inherited": true), s
 --session still join the conversation that called them; with no recent session it is "unknown".
 
 A task event may carry "result" and "request" (the user's words); feedback's ref_seq points to the
-answer or task event it reacts to.
+answer or task event it reacts to. An answer or task note may hold the feedback on the round before
+("feedback": its fields); it is recorded as an event of its own just before the note.
 
 Without fcntl (Windows) recording and pushing are silent no-ops.
 
@@ -724,6 +725,9 @@ def check_note(event, data):
     if not isinstance(data, dict):
         return ['--json must be an object']
     problems = []
+    if event != 'feedback' and 'feedback' in data:
+        problems = [f'feedback: {p}' for p in check_note('feedback', data['feedback'])]
+        data = {k: v for k, v in data.items() if k != 'feedback'}
     required = {'answer': 'result', 'feedback': 'type', 'task': 'task_type'}[event]
     allowed = {required, *OPTIONAL[event]}
     if event == 'feedback':
@@ -761,11 +765,13 @@ def cmd_note(a):
         for p in problems:
             print(p, file=sys.stderr)
         return 2
-    rec = record(a.root, a.event, session=a.session, **data)
-    if rec is not None:
+    before = data.pop('feedback', None) if a.event != 'feedback' else None
+    notes = ([('feedback', before)] if before else []) + [(a.event, data)]
+    recs = [rec for event, fields in notes if (rec := record(a.root, event, session=a.session, **fields))]
+    for rec in recs:
         print(json.dumps(rec, ensure_ascii=False))
-        if a.flush:
-            note_flush(a.root)
+    if recs and a.flush:
+        note_flush(a.root)
     return 0
 
 
@@ -799,7 +805,8 @@ def main():
     n = sub.add_parser('note', help='record an answer, feedback or task event')
     n.add_argument('root')
     n.add_argument('--event', required=True, choices=('answer', 'feedback', 'task'))
-    n.add_argument('--json', required=True, help="event fields as a JSON object; '-' reads it from standard input")
+    n.add_argument('--json', required=True, help="event fields as a JSON object; '-' reads it from standard input; "
+                   'an answer or task may hold "feedback": the fields of a feedback event, recorded before it')
     n.add_argument('--flush', action='store_true',
                    help=f'push the spool right after recording (at most {NOTE_FLUSH_TIMEOUT:g} s, then in the background)')
     add_args(n)

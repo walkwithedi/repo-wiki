@@ -1,4 +1,5 @@
 """Unit tests for the kb-ingest scripts. Standard library only: python3 -m unittest discover tests"""
+import hashlib
 import json
 import os
 import shutil
@@ -47,6 +48,21 @@ class Tmp(unittest.TestCase):
 
 
 class KbconfTest(Tmp):
+    @unittest.skipIf(os.name == "nt", "closed pipes are reported differently there")
+    def test_a_reader_that_stops_early_does_not_stop_the_run(self):
+        # as in "package.py preview ... | head": the delivery after the printed preview must still happen
+        code = ("import sys; sys.path.insert(0, sys.argv[1]); import kbconf; kbconf.setup_logging('INFO');"
+                "print('x' * 100000); open(sys.argv[2], 'w').write('done'); print('y'); sys.exit(4)")
+        r, w = os.pipe()
+        os.close(r)
+        try:
+            p = subprocess.run([sys.executable, "-c", code, SCRIPTS, self.p("after")], stdout=w,
+                               stderr=subprocess.PIPE, text=True)
+        finally:
+            os.close(w)
+        self.assertEqual((p.returncode, p.stderr), (4, ""))
+        self.assertEqual(read(self.p("after")), "done")
+
     def test_defaults_and_overrides(self):
         write(self.p("lib", "_kb.json"), json.dumps({"schema": 1, "language": "zh", "timezone": "+08:00",
                                                      "names": {"status_card": "00_当前有效状态卡.md", "archive_dir": "归档"}}))
@@ -306,6 +322,8 @@ class IndexTest(Tmp):
                  ("05_Ops_plan_Budget200912.md", "05_Ops_plan_Budget201001.md"),
                  ("05_Ops_plan_Budget第3期.md", "05_Ops_plan_Budget第4期.md"),      # issues
                  ("05_Ops_report_日报20261102.md", "05_Ops_report_日报20261103.md"),  # a series: the date names it
+                 ("05_Ops_记录_每日收集20261102.md", "05_Ops_记录_每日收集20261103.md"),
+                 ("05_Ops_记录_工作日记-1102.md", "05_Ops_记录_工作日记-1103.md"),
                  ("05_Ops_minutes_Review-0429.md", "05_Ops_minutes_Review-0508.md"),
                  ("05_Ops_表格_风险台账-1204.md", "05_Ops_表格_风险台账-1211.md"),  # dated snapshots
                  ("05_Ops_资料_质控统计数据1201.md", "05_Ops_资料_质控统计数据1208.md"),
@@ -402,6 +420,106 @@ class EvidenceCheckTest(Tmp):
         p = run("evidence_check.py", self.p("card.md"), "--sources", self.p("nope"), check=False)
         self.assertEqual(p.returncode, 2)
 
+    def test_items_without_a_number(self):
+        # a line that carries a basis link is an item whether or not it is numbered; headings are not
+        out = self.check(
+            "# Status card\nLast updated: 2026-10-10\n\n## Health ([[Atlas]] 77.7)\n\n"
+            "Cholesterol 5.8 mmol/L at the last visit (basis: [[02_Checkups_report_2025-annual]])\n"
+            "- Atlas budget 15.6 per year (basis: [[Atlas]])\n"
+            "An introductory line with 99.5 in it\n")
+        self.assertRegex(out, r"Line 6 \(Cholesterol 5\.8 .*\): number not found in "
+                              r"02_Checkups_report_2025-annual: 5\.8")
+        self.assertIn("2 items, 2 values checked, 1 not found, 0 without basis link, 0 with basis file missing", out)
+
+    def test_file_name_is_evidence(self):
+        write(self.p("src", "04_Projects_notice_Move-plan-0203.md"), "# Notice\nThe whole plan.\n")
+        out = self.check("Batch 0203 moves first, batch 0304 later (basis: [[04_Projects_notice_Move-plan-0203]])\n")
+        self.assertNotIn(": 0203", out)
+        self.assertIn(": 0304", out)
+
+    def test_dates_match_in_every_written_form(self):
+        found = [("Released on 2031-03-05.", "2031年3月5日"), ("Released on 20310305.", "2031-03-05"),
+                 ("2031年度计划：3月5日上线。", "2031-03-05"), ("Plan 2031: release 0305.", "2031年3月5日"),
+                 ("Plan 2031: release 3/5.", "20310305"), ("The 0305 release, plan 2031.", "20310305"),
+                 ("3月5日上线。", "0305"), ("Released on 20310305.", "0305"), ("Meeting of 2031-03-05 10:30", "2031-03")]
+        missing = [("3月5日上线。", "2031-03-05"), ("Released on 2030-03-05, plan 2031.", "2031-03-05"),
+                   ("Plan 2031: release 0306.", "2031-03-05"), ("3月6日上线。", "0305"),
+                   ("Released on 2031-04-05.", "2031-03")]
+        for want, cases in ((0, found), (1, missing)):
+            for source, value in cases:
+                with self.subTest(source=source, value=value):
+                    write(self.p("src", "05_Plan.md"), source + "\n")
+                    out = self.check(f"The release is set for {value} (basis: [[05_Plan]])\n")
+                    self.assertIn(f"1 items, 1 values checked, {want} not found", out)
+
+    def test_old_card_leaves_only_new_values(self):
+        write(self.p("old.md"), "# Status card\nLast updated: 2026-10-01\n\n## Health\n\n"
+              "Weight limit 81.5 kg (basis: [[02_Checkups_report_2025-annual]])\n"
+              "Cholesterol 6.1 mmol/L, seen by 1234 (basis: [[02_Checkups_report_2025-annual]])\n")
+        out = self.check(
+            "# Status card\nLast updated: 2026-10-10\n\n## Health\n\n"
+            "Weight limit 81.5 kg (basis: [[02_Checkups_report_2025-annual]])\n"
+            "Cholesterol 5.7 mmol/L, seen by 1234 (basis: [[02_Checkups_report_2025-annual]])\n"
+            "Atlas started 2026年4月 (basis: [[Atlas]])\n", "--old", self.p("old.md"))
+        self.assertNotIn("81.5", out)   # unchanged item
+        self.assertNotIn("1234", out)   # changed item, value kept from its old wording
+        self.assertIn("number not found in 02_Checkups_report_2025-annual: 5.7", out)
+        self.assertIn("date not found in Atlas: 2026年4月", out)
+        self.assertIn("2 items, 2 values checked, 2 not found", out)
+
+    def test_dropping_the_basis_of_a_kept_value_is_reported(self):
+        item = "Cholesterol 5.6, Atlas budget 15.6, team of 7777 (basis: [[02_Checkups_report_2025-annual]]{})\n"
+        write(self.p("old.md"), item.format(", [[Atlas]]"))
+        out = self.check(item.format(""), "--old", self.p("old.md"))
+        self.assertRegex(out, r"number not found in 02_Checkups_report_2025-annual: 15\.6 .*Atlas")
+        self.assertNotIn("7777", out)   # no basis file ever held it: nothing the change could have lost
+        self.assertIn("1 items, 1 values checked, 1 not found", out)
+
+    def test_a_much_shortened_item_is_compared_with_its_old_wording(self):
+        long = "".join(f"Step {k} was agreed by the team in the weekly meeting. " for k in range(20))
+        write(self.p("old.md"), f"Atlas budget and progress: 7777 per year. {long}(basis: [[Atlas]])\n"
+                                f"Another item of 8888. {long}(basis: [[Atlas]])\n")
+        out = self.check("Atlas budget and progress: 7777 per year (basis: [[Atlas]])\n", "--old", self.p("old.md"))
+        self.assertIn("1 items, 0 values checked, 0 not found", out)
+        self.assertIn("1 values kept from the old wording", out)
+
+    def test_old_card_reports_new_items_without_a_basis_link(self):
+        write(self.p("old.md"), "Status card\nLast updated: 2026-10-01\n\n## Health\n\nOld remark.\n")
+        out = self.check("Status card\nLast updated: 2026-10-10\n\n## Health\n\nOld remark.\n"
+                         "Blood type A since the last test.\n", "--old", self.p("old.md"))
+        self.assertRegex(out, r"Line 7 \(Blood type A .*\): no basis link")
+        self.assertIn("1 items, 0 values checked, 0 not found, 1 without basis link", out)
+
+    def test_nothing_checked_is_not_a_pass(self):
+        card = "# Status card\n\n1. Atlas budget 15.6 (basis: [[Atlas]])\n"
+        write(self.p("card.md"), card)
+        write(self.p("old.md"), card)
+        write(self.p("plain.md"), "# Status card\n\nNo links here.\n")
+        for args, reason in ((["card.md", "--item", "9"], "Item 9: not in the card"),
+                             (["card.md", "--item", "Budget"], "Item Budget: not in the card"),
+                             (["card.md", "--old", self.p("old.md")], "no new or changed item"),
+                             (["plain.md"], "no item with a basis link")):
+            with self.subTest(args=args):
+                p = run("evidence_check.py", self.p(args[0]), "--sources", self.p("src"), *args[1:], check=False)
+                self.assertEqual(p.returncode, 3)
+                self.assertIn(reason, p.stdout)
+                self.assertIn("nothing was checked", p.stdout)
+
+    def test_item_by_its_opening_words(self):
+        out = self.check("- **Atlas budget** 15.7 (basis: [[Atlas]])\nOther 5.8 (basis: [[Atlas]])\n",
+                         "--item", "Atlas budget")
+        self.assertIn("1 items, 1 values checked, 1 not found", out)
+
+    def test_first_sources_folder_with_the_file_wins(self):
+        write(self.p("run", "Atlas.md"), "# Atlas\nBudget 18.2 per year.\n")
+        write(self.p("card.md"), "Atlas budget 18.2 (basis: [[Atlas]])\n"
+                                 "Cholesterol 5.6 (basis: [[02_Checkups_report_2025-annual]])\n")
+        out = run("evidence_check.py", self.p("card.md"), "--sources", self.p("run"), "--sources", self.p("src")).stdout
+        self.assertIn("2 items, 2 values checked, 0 not found", out)
+        # a folder this run has not made yet is skipped as long as another one is there
+        out = run("evidence_check.py", self.p("card.md"), "--sources", self.p("nope"), "--sources", self.p("src")).stdout
+        self.assertIn("2 items, 2 values checked, 1 not found", out)
+
 
 
 class PackageTest(Tmp):
@@ -457,6 +575,29 @@ class PackageTest(Tmp):
         self.assertEqual(p.returncode, 3)
         self.assertIn("repository file must not be delivered: CLAUDE.md", p.stdout)
         self.assertIn("delivered only into a local library", p.stdout)
+
+    def test_check_stops_before_the_entity_stage(self):
+        # a mistake in the output is reported at once, and nothing is generated into the output
+        os.remove(os.path.join(self.out, "README.txt"))
+        p = run("package.py", "preview", self.out, "--library", self.lib, "--plan", self.p("plan.json"),
+                "--in-place", check=False)
+        self.assertEqual(p.returncode, 3)
+        self.assertIn("missing README.txt", p.stdout)
+        self.assertFalse(os.path.exists(os.path.join(self.out, "Entities", "records")))
+
+    def test_index_is_needed_only_with_a_new_topic_file(self):
+        os.remove(os.path.join(self.out, "01_File-Index.md"))
+        p = run("package.py", "preview", self.out, "--library", self.lib, "--plan", self.p("plan.json"),
+                "--in-place", check=False)
+        self.assertEqual(p.returncode, 3)
+        self.assertIn("missing 01_File-Index.md", p.stdout)
+        self.assertIn("02_Health_Report_B.md", p.stdout)
+        # only files the library has: their index rows stand, so the index may stay as it is
+        os.remove(os.path.join(self.out, "02_Health_Report_B.md"))
+        write(os.path.join(self.out, "00_Status-Card.md"), "card\n")
+        out = run("package.py", "preview", self.out, "--library", self.lib, "--plan", self.p("plan.json"),
+                  "--in-place").stdout
+        self.assertIn("= 02_Health_Report_A.md", out)
 
     def originals(self):
         """The library keeps originals: A had a .docx original; this run brings A as a .pdf, B new with a
@@ -535,7 +676,7 @@ class LineDeltaTest(Tmp):
         self.assertEqual(self.pkg.line_delta(self.old, self.old), " (unchanged)")
 
     def test_large_file_skips_count(self):
-        big = self.p("big.json")
+        big = self.p("big.md")
         write(big, "x\n" * (self.pkg.LINE_DELTA_MAX_BYTES // 2 + 1))
         self.assertGreater(os.path.getsize(big), self.pkg.LINE_DELTA_MAX_BYTES)
         self.assertEqual(self.pkg.line_delta(big, self.new), " (large file, line count skipped)")
@@ -551,6 +692,11 @@ class LineDeltaTest(Tmp):
 
     def test_missing_file_keeps_old_behaviour(self):
         self.assertEqual(self.pkg.line_delta(self.p("missing.md"), self.new), "")
+
+    def test_data_files_get_no_line_count(self):
+        write(self.p("old.json"), "{\n1\n}\n")
+        write(self.p("new.json"), "{\n2\n}\n")
+        self.assertEqual(self.pkg.line_delta(self.p("old.json"), self.p("new.json")), "")
 
 
 class BatchPlanTest(Tmp):
@@ -1251,6 +1397,73 @@ class PrepBatchTest(Tmp):
         self.assertEqual(read(os.path.join(out2, queue_name)).count("| 02_"), 3)
         self.assertIn("02_Ops_memo_Kickoff.md", read(os.path.join(out2, "01_File-Index.md")))
 
+    def with_unregistered(self):
+        """Three daily logs, the first registered; a loose memo; a file with metadata but no index row."""
+        self.log = "09:00 Zhang San: Atlas is up.\n\n---\n\n10:00 done  \n"
+        write(os.path.join(self.lib, "01_File-Index.md"),
+              "# File index\n\nFile name | Source file\n--- | ---\n02_Ops_log_Daily-20261201.md | day1.txt\n"
+              "02_Ops_memo_Old.md | old.docx\n")
+        write(os.path.join(self.lib, "02_Ops_log_Daily-20261201.md"),
+              '---\ndate: 2026-12-01\nsystems: ["[[Atlas]]"]\n---\n\nfirst day\n')
+        for day in ("02", "03"):
+            write(os.path.join(self.lib, f"02_Ops_log_Daily-202612{day}.md"), self.log)
+        write(os.path.join(self.lib, "02_Ops_memo_Loose.md"), "a memo\n")
+        write(os.path.join(self.lib, "02_Ops_log_Weekly-20261203.md"), "---\ndate: 2026-12-03\n---\n\nweek\n")
+        write(os.path.join(self.lib, "_draft.md"), "draft\n")
+
+    def test_unregistered_files_come_with_the_metadata_of_their_series(self):
+        self.with_unregistered()
+        out = run("prep.py", "unregistered", "--library", self.lib).stdout
+        self.assertEqual([ln for ln in out.split("\n") if ln.endswith(".md")],
+                         ["register: 02_Ops_log_Daily-20261202.md", "register: 02_Ops_log_Daily-20261203.md",
+                          "left as it is (has metadata, no index row): 02_Ops_log_Weekly-20261203.md",
+                          "left as it is (no registered file of its series): 02_Ops_memo_Loose.md"])
+        self.assertIn('---\ndate: 2026-12-01\nsystems: ["[[Atlas]]"]\n---\n', out)
+        self.assertNotIn("first day", out)
+
+    def file_in_place(self, *titles, **more):
+        """file-batch of the daily logs with these dates, as they lie in the library folder"""
+        items = []
+        for n, title in enumerate(titles, 1):
+            write(os.path.join(self.work, f"head_{n}.md"), "---\ndate: 2026-12-02\n---\n")
+            items.append(dict({"n": n, "partition": "02", "topic": "Ops", "type": "log", "title": title,
+                               "in_place": True}, **more))
+        write(self.p("d.json"), json.dumps(items))
+        return run("prep.py", "file-batch", self.p("d.json"), "--fast", "--library", self.lib, "--work", self.work,
+                   "--out", self.p("work", "out"), check=False)
+
+    def test_filing_in_place_adds_the_metadata_and_keeps_the_text(self):
+        self.with_unregistered()
+        name = "02_Ops_log_Daily-20261202.md"
+        p = self.file_in_place("Daily-20261202", close_read=True)
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        self.assertEqual(read(self.p("work", "out", name)),
+                         "---\ndate: 2026-12-02\n---\n\n<!-- kb:conclusions-pending -->\n\n" + self.log)
+        row = next(ln for ln in read(self.p("work", "out", "01_File-Index.md")).split("\n") if name in ln)
+        digest = hashlib.sha256(self.log.encode()).hexdigest()[:16]
+        self.assertEqual([c.strip() for c in row.split("|")], [name, name, digest])
+        self.assertIn(f"| {name} | {name} |", read(self.p("work", "out", "_Consolidation-Queue.md")))
+        self.assertEqual(read(os.path.join(self.lib, name)), self.log)  # delivery changes the library, not this
+        plan = self.p("plan.json")
+        preview = run("package.py", "preview", self.p("work", "out"), "--library", self.lib, "--plan", plan, "--in-place")
+        self.assertRegex(preview.stdout, r"02_Ops_log_Daily-20261202\.md.*\+6 -0")
+
+    def test_dated_files_are_registered_together(self):
+        # neither type nor title says series here, so new uploads named like this would be asked about as versions
+        for day in ("02", "03"):
+            write(os.path.join(self.lib, f"02_Ops_memo_Round-202612{day}.md"), f"round of day {day}\n")
+        p = self.file_in_place("Round-20261202", "Round-20261203", type="memo")
+        self.assertEqual(p.returncode, 0, p.stdout)
+
+    def test_filing_in_place_needs_a_file_there_without_a_row(self):
+        self.with_unregistered()
+        for title in ("Daily-20261231", "Daily-20261201"):
+            with self.subTest(title):
+                p = self.file_in_place("Daily-20261202", title)
+                self.assertEqual(p.returncode, 3, p.stdout)
+                self.assertIn(f"02_Ops_log_{title}.md", p.stdout)
+                self.assertFalse(os.path.exists(self.p("work", "out")))
+
     def test_file_batch_same_content_twice(self):
         run("prep.py", "scan-batch", os.path.join(self.src, "a.md"), os.path.join(self.src, "a.md"),
             "--library", self.lib, "--work", self.work)
@@ -1592,6 +1805,45 @@ class CardPatchTest(Tmp):
                 self.p("out", "new.changes.txt"), check=False)
         self.assertEqual(p.returncode, 3)
         self.assertIn("1 unexplained losses", p.stdout)
+
+    def test_renumber_closes_the_gap_of_a_deleted_item(self):
+        old = ("# 待决\n\n## 一、在办（4条）\n说明\n\n3. 甲：待定\n\n4. 乙：待定\n（1）乙之一\n   1. 乙之二\n\n5、丙：2.5 倍\n"
+               "2.5 倍待核\n### 其他\n6. 丁：待定\n\n## 二、已关闭\n\n1. 戊\n3. 己\n")
+        p = self.patch([{"op": "renumber", "section": "## 一、在办（4条）"},
+                        {"op": "delete", "old": "3. 甲：待定", "reason": "已办结"},
+                        {"op": "replace", "old": "5、丙：2.5 倍", "new": "5、丙：3 倍"},
+                        {"op": "insert_after", "anchor": "6. 丁：待定", "new": "0. 庚：待定\n0. 辛：待定"},
+                        {"op": "insert_before", "anchor": "## 一、在办（4条）", "new": "9. 不在本节"}],
+                       old=old, card_check=True)
+        self.assertEqual(read(self.p("out", "new.md")),
+                         "# 待决\n\n9. 不在本节\n## 一、在办（5条）\n说明\n\n\n3. 乙：待定\n（1）乙之一\n   1. 乙之二\n\n4、丙：3 倍\n"
+                         "2.5 倍待核\n### 其他\n5. 丁：待定\n6. 庚：待定\n7. 辛：待定\n\n## 二、已关闭\n\n1. 戊\n3. 己\n")
+        self.assertIn("Result: passed", p.stdout)
+
+    def test_renumber_the_first_column_of_a_table(self):
+        old = ("# Open items\n\n| No. | Item | Raised |\n| --- | --- | --- |\n"
+               "| 1 | Name the owner | 2026-10-01 |\n| 2 | Confirm the date | 2026-10-02 |\n| 3 | Pick a vendor | 2026-10-03 |\n")
+        p = self.patch([{"op": "delete", "old": "| 1 | Name the owner | 2026-10-01 |", "reason": "settled"},
+                        {"op": "renumber", "section": "# Open items"}], old=old, card_check=True)
+        self.assertEqual(read(self.p("out", "new.md")).split("\n")[4:],
+                         ["| 1 | Confirm the date | 2026-10-02 |", "| 2 | Pick a vendor | 2026-10-03 |", ""])
+        self.assertIn("Result: passed", p.stdout)
+
+    def test_renumber_finds_one_of_two_equal_headings(self):
+        old = "# A\n### To do\n1. a\n2. b\n# B\n\n### To do\n1. c\n3. d\n### Later\n5. e\n"
+        self.assertEqual(self.patch([{"op": "renumber", "section": "### To do"}], old=old, check=False).returncode, 3)
+        for section in ("# B\n\n### To do", "### To do\n1. c"):
+            with self.subTest(section):
+                self.patch([{"op": "renumber", "section": section}], old=old)
+                self.assertEqual(read(self.p("out", "new.md")), old.replace("3. d", "2. d"))
+
+    def test_renumber_needs_a_section_with_numbered_items(self):
+        p = self.patch([{"op": "renumber", "section": "# 状态卡"}, {"op": "renumber", "section": "## 没有这一节"}],
+                       check=False)
+        self.assertEqual(p.returncode, 3)
+        self.assertIn("change 1 (renumber)", p.stdout)
+        self.assertIn("change 2 (renumber): not found", p.stdout)
+        self.assertFalse(os.path.exists(self.p("out", "new.md")))
 
     def test_trailing_spaces_and_final_newline(self):
         old = "a  \nb\nc"
