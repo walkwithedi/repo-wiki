@@ -26,7 +26,6 @@ Exit codes: 0 done, 1 nothing to do or an input that cannot be used, 2 wrong usa
 """
 import argparse
 import csv
-import io
 import json
 import logging
 import os

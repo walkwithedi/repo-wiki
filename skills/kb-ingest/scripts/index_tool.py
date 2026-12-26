@@ -68,7 +68,7 @@ FAMILY_TAIL = _tail(VERSION_MARKS + "|" + DATE_MARKS)
 SERIES_TAIL = _tail(VERSION_MARKS)
 SNAPSHOT_TYPE_RE = re.compile(r"^(?:表格|清单|台账|名单|table|list|ledger)$", re.IGNORECASE)
 SNAPSHOT_RE = re.compile(r"台账|名单|统计|快照|截至|\b(?:ledger|statistics|snapshot)\b", re.IGNORECASE)
-SERIES_RE = re.compile(r"日报|周报|月报|季报|年报|简报|例会|周会|晨会|纪要|进展|日志"
+SERIES_RE = re.compile(r"日报|周报|月报|季报|年报|简报|早报|晚报|每日|每周|每月|例会|周会|晨会|纪要|进展|日志|日记"
                        r"|\b(?:daily|weekly|monthly|minutes|briefing|newsletter|progress|log)\b", re.IGNORECASE)
 
 
@@ -168,6 +168,15 @@ def family_key(name):
                   or SNAPSHOT_TYPE_RE.match(parts[2]) or SNAPSHOT_RE.search(short))
     base = (SERIES_TAIL if series else FAMILY_TAIL).sub("", short) or short
     return (parts[0], parts[1].casefold(), parts[2].casefold(), base.casefold())
+
+
+def series_key(name):
+    """(partition, topic, type, short title without its digits), or None like family_key. Records of one series,
+    such as a daily log named by its date, have equal keys."""
+    parts = os.path.splitext(name)[0].split("_", 3)
+    if len(parts) < 4 or not all(parts):
+        return None
+    return (*(p.casefold() for p in parts[:3]), re.sub(r"\d+", "", parts[3]).casefold())
 
 
 def guard_library(path, allow):

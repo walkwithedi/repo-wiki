@@ -300,20 +300,30 @@ def is_source_task(item):
     return bool(item.get('body_review_required')) and 'source-awaits-semantic-integration' in str(item.get('reason', ''))
 
 
-def retire_non_email(root, state):
-    """Drop source-review tasks of non-mail sources; candidates, entities and facts stay."""
+RETIRED_KINDS = ('tasks', 'mentions')
+
+
+def retire_non_email(root, state, kinds=RETIRED_KINDS):
+    """Drop what nothing works on any more because its source is no mail: source-review tasks, and the bare name
+    mentions noted by the historical migration, also those of files that are gone. Everything else stays: other
+    candidates, entities, facts, relations. Returns (state, {kind: number dropped})."""
     state = json.loads(json.dumps(state))
-    dropped = 0
+    dropped = dict.fromkeys(RETIRED_KINDS, 0)
+    mail = {}  # path -> whether it is a mail; None: no such file
     for key, item in list(state['pending'].items()):
-        if not is_source_task(item):
+        kind = ('tasks' if is_source_task(item) else
+                'mentions' if item.get('reason') == 'mention-needs-identity-evidence' else None)
+        path = item.get('path') or state['sources'].get(item.get('source_id'), {}).get('path')
+        if kind not in kinds or not path:
             continue
-        source = state['sources'].get(item.get('source_id'), {})
-        path = item.get('path') or source.get('path')
-        if not path or not safe(root, path).is_file() or email_source(safe(root, path)):
-            continue  # mail sources stay; missing files are left to reconcile
+        if path not in mail:
+            p = safe(root, path)
+            mail[path] = email_source(p) if p.is_file() else None
+        if mail[path] or (kind == 'tasks' and mail[path] is None):
+            continue  # mail sources stay; the task of a missing file is left to reconcile
         state['pending'].pop(key)
-        dropped += 1
-    log.info('retired %d non-email source tasks', dropped)
+        dropped[kind] += 1
+    log.info('retired of non-email sources: %s', dropped)
     return state, dropped
 
 
@@ -379,6 +389,9 @@ def main():
         p.add_argument('root')
         if command in ('reconcile', 'integrate', 'merge', 'retire-non-email'):
             p.add_argument('--work', required=True)
+        if command == 'retire-non-email':
+            p.add_argument('--kind', action='append', choices=RETIRED_KINDS,
+                           help='drop only this kind (repeatable; default: both)')
         if command == 'integrate':
             p.add_argument('--batch', required=True)
         if command == 'merge':
@@ -442,8 +455,8 @@ def main():
                 if batch.get('path'):
                     state = clear_completed_tasks(state, batch)
         elif a.command == 'retire-non-email':
-            state, dropped = retire_non_email(a.root, state)
-            print(json.dumps({'retired_tasks': dropped}))
+            state, dropped = retire_non_email(a.root, state, a.kind or RETIRED_KINDS)
+            print(json.dumps({'retired': dropped}))
         elif a.command == 'merge':
             state = model.merge(state, a.old, a.target, json.loads(Path(a.evidence).read_text()))
         else:

@@ -2,6 +2,38 @@
 
 Releases follow the "Version:" line of the three SKILL.md files; merging a version change to main publishes v<version> (.github/workflows/release.yml).
 
+## 3.26.0
+
+The evidence check covers every item of the status card and looks only at what a change brought in. Deliveries and searches take less time in large libraries, and scheduled consolidation registers files, such as daily logs, that were put straight into the library folder. kb-note changes only its shared scripts and version line.
+
+Evidence check
+- `evidence_check.py` takes every line with a basis link as an item, numbered or not, and looks values up in the names of the basis files as well as in their text. A date counts as found in any written form, also without its year when the file names the year elsewhere.
+- `--old <card before the change>` checks only new and changed items, and of a changed item only the values its old wording does not have. It names a kept value whose basis file the change no longer links, and a new line without a basis link. `--sources` can be given several times, `--line` picks the item on a line, and `--item` also takes the opening words of an item without a number.
+- A run that checked nothing says so and ends with exit code 3; intake and consolidation never take it for a pass. In a scheduled run such a change becomes an open item. Health-check item 13 uses the same items.
+
+Files put into the library folder without intake
+- `prep.py unregistered` lists the Markdown files in the library folder that have no row in the file index. A file without metadata whose series has a registered file, such as a daily log named by its date, is listed for registering, with the metadata of the newest registered one as the pattern; the others are only named.
+- An item with `"in_place": true` in `prep.py file-batch` registers such a file under its present name: it gets metadata, an index row and a place in the consolidation queue, and its text stays as it is.
+- Scheduled consolidation registers these files before its first round and names them in its notification. It keeps one usage session per run and records one task at the end, also when there was nothing to do.
+
+Delivery
+- `package.py preview` checks the output before the entity stage, so a mistake is reported at once and nothing is generated. The file index is required only when a delivery adds a topic file.
+- Registering the sources of a delivery no longer copies the entity records once per file, record files get no line count in the preview, and a push compares fewer versions of them.
+- The preview says how many person-extraction batches were refused, and the log says why.
+- When the reader of the output stops early, as with `| head`, a script that delivers, queries or consolidates runs on to its end with its usual exit code; only the rest of the output is dropped.
+
+Querying
+- On Linux, a search over 500 or more files is shared by up to four processes. The answer stays the same, and one process reads all files where others cannot start.
+
+Mail person extraction
+- `entity_email.py --delivery <folder>` extracts the mails of the coming delivery in the version that is delivered, so a mail that got its key conclusions in the same round is no longer refused. `--pending` is optional.
+- `kbentity.py retire-non-email` also drops the bare name mentions an earlier migration noted for files that are no mail or are gone, and prints the number of each kind. `--kind tasks` or `--kind mentions` drops one kind only.
+
+Summary files, version families and usage log
+- `card_patch.py` has the change `{"op": "renumber", "section": "<heading line>"}`: it numbers the items of a section again in their order and corrects a count that ends the heading.
+- Titles with 早报, 晚报, 每日, 每周, 每月 or 日记 count as a series, so their issues are not taken for versions of one another.
+- An answer or task note can carry the feedback on the round before it, which is recorded as an event of its own.
+
 ## 3.25.0
 
 Intake can read the pictures, drawings and scans that converted text lacks, from the source files a converter packs with it, and adds them to the filed entries. kb-query and kb-note change only their version line.

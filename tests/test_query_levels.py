@@ -1,12 +1,17 @@
 """Synthetic evidence regressions; no library business content is copied here."""
+import concurrent.futures
 import json
+import os
 import subprocess
 import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 SCRIPT = Path(__file__).resolve().parents[1] / 'shared/scripts/kbfind.py'
+sys.path.insert(0, str(SCRIPT.parent))
+import kbfind
 
 
 class QueryLevels(unittest.TestCase):
@@ -81,3 +86,68 @@ class QueryLevels(unittest.TestCase):
                            capture_output=True, text=True, env=dict(os.environ, KB_INDEX='0'))
         self.assertEqual(p.returncode, 0)
         self.assertNotIn('= 02_Sample_Source_Link.md', p.stdout)
+
+
+class SeveralProcesses(unittest.TestCase):
+    """A large library is read by several processes; what comes out must not depend on that."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name) / 'lib'
+        self.root.mkdir()
+        self.pids = Path(tmp.name) / 'pids'
+        self.manifest = Path(tmp.name) / 'work' / 'manifest.json'
+        self.write('_kb.json', '{"schema":1}')
+        self.write('00_Status-Card.md', '# Current\n\n1. Alpha runs from May. Basis: 02_T_rule_3.md\n')
+        self.write('01_File-Index.md', '# Index\n\n02_T_mail_7.md Alpha notice\n')
+        for n in range(24):
+            self.write(f'02_T_rule_{n}.md', f'---\ndate: 2026-05-{n + 1:02d}\n---\n# Rule {n}\n\n'
+                       + ('Alpha needs Beta.\n' if n % 3 == 0 else 'Beta only.\n' if n % 3 == 1 else 'Nothing.\n'))
+            self.write(f'02_T_mail_{n}.md', f'# Mail {n}\n\nno wording here\n')
+            self.write(f'03_T_chat_{n}.md', f'# Chat\n\n[2026-04-{n + 1:02d}]\n\n09:00:00 Zhang San: Alpha?\n\n'
+                                            '09:01:00 Li Si: Beta.\n')
+        self.write('02_T_note_Alpha.md', '# Note\n\nfound by its name\n')
+        env = patch.dict(os.environ, {'KB_INDEX': '0'})
+        env.start()
+        self.addCleanup(env.stop)
+
+    def write(self, name, text):
+        (self.root / name).write_text(text, encoding='utf-8')
+
+    def ask(self, processes, in_worker=lambda: None, **options):
+        """(answer text, counters, manifest, processes that read files)"""
+        real, own = kbfind.file_hits, os.getpid()
+
+        def noted(path, *args):
+            with open(self.pids, 'a') as f:
+                f.write(f'{os.getpid()}\n')
+            if os.getpid() != own:
+                in_worker()
+            return real(path, *args)
+
+        self.pids.write_text('')
+        stats = {}
+        with patch.object(kbfind, 'file_hits', noted), patch.object(kbfind, 'PARALLEL_FILES', 10), \
+                patch.object(kbfind, 'processes', lambda: processes):
+            text = kbfind.ask(str(self.root), ['Alpha', 'Beta|Gamma'], stats=stats, manifest=str(self.manifest), **options)
+        return text, stats, self.manifest.read_text(encoding='utf-8'), len(set(self.pids.read_text().split()))
+
+    @unittest.skipUnless(sys.platform.startswith('linux'), 'one process elsewhere')
+    def test_same_answer_from_several_processes_as_from_one(self):
+        for options in ({}, {'need_all': True}, {'max_files': 30, 'budget': 60000}):
+            with self.subTest(options):
+                one, several = self.ask(1, **options), self.ask(3, **options)
+                self.assertEqual(one[3], 1)
+                self.assertGreater(several[3], 1)
+                self.assertEqual(several[:3], one[:3])
+                self.assertIn('02_T_rule_3.md', one[0])
+
+    def test_search_goes_on_alone_where_no_process_can_start(self):
+        one = self.ask(1)
+        with patch.object(concurrent.futures, 'ProcessPoolExecutor', side_effect=OSError('not allowed here')):
+            self.assertEqual(self.ask(3), one)
+
+    def test_a_process_that_dies_does_not_end_the_search(self):
+        one = self.ask(1)
+        self.assertEqual(self.ask(3, in_worker=lambda: os._exit(9))[:3], one[:3])

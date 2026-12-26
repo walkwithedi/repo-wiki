@@ -438,6 +438,19 @@ class PackageCommitTest(Repo):
         self.assertTrue(all(isinstance(v, int) and v >= 0 for v in a.event["stages"].values()))
         self.assertNotIn("check_errors", a.event)
 
+    def test_push_searches_few_delta_candidates(self):
+        # large generated JSON files make git's default delta search the slowest part of a delivery
+        trace = os.path.join(self.d, "trace.json")
+        write(os.path.join(self.a, "02_Note.md"), "note\n")
+        subprocess.run([sys.executable, os.path.join(SCRIPTS, "kbgit.py"), "commit", self.a, "--title", "入库",
+                        "--path", "02_Note.md"], check=True, capture_output=True,
+                       env=dict(ENV, GIT_TRACE2_EVENT=trace, GIT_TRACE2_CONFIG_PARAMS="pack.window"))
+        with open(trace, encoding="utf-8") as f:
+            events = [json.loads(line) for line in f]
+        argv = {e["sid"]: e["argv"] for e in events if e["event"] == "start"}
+        window = [e["value"] for e in events if e["event"] == "def_param" and "pack-objects" in argv[e["sid"]]]
+        self.assertEqual(set(window), {"2"})
+
     def test_commit_needs_in_place(self):
         out, work = os.path.join(self.d, "out"), os.path.join(self.d, "work")
         write(os.path.join(out, "01_File-Index.md"), "index\n")

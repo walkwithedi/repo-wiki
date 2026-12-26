@@ -71,7 +71,7 @@ log = logging.getLogger("package")
 REPO_FILES = {"README.md", "CLAUDE.md", "AGENTS.md"}  # GitHub backend: never knowledge files
 # The usage log keeps only the kind of each output-check error, never its file name.
 CHECK_ERROR_KINDS = (
-    ("missing_index", re.compile(r"^missing .+ \(every run rewrites it\)$")),
+    ("missing_index", re.compile(r"^missing .+: this delivery adds ")),
     ("missing_readme", re.compile(r"^missing ")),
     ("empty_file", re.compile(r"^empty file: ")),
     ("not_utf8", re.compile(r"^not UTF-8: ")),
@@ -116,8 +116,16 @@ def ms_since(start):
     return int((time.perf_counter() - start) * 1000)
 
 
-def check_output(out, names, max_len, allow_sources=False):
-    """Return (files, errors). files = list of (relative path, absolute path)."""
+def new_topics(root, names, rel):
+    """The topic files among rel that the library root does not have yet: they need an index row."""
+    lists = {names[k] for k in (*kbconf.SUMMARY_KEYS, "consolidation_queue", "readme")}
+    return [r for r in rel if "/" not in r and r.lower().endswith(".md") and r not in lists
+            and not os.path.exists(os.path.join(root, r))]
+
+
+def check_output(root, out, names, max_len, allow_sources=False, checked=()):
+    """Return (files, errors). files = list of (relative path, absolute path). The content of the files in
+    checked, which an earlier call passed, is not read again."""
     errors, files = [], []
     if not os.path.isdir(out):
         return [], [f"output directory not found: {out}"]
@@ -149,11 +157,15 @@ def check_output(out, names, max_len, allow_sources=False):
         else:
             files.append((entry, p))
     rel = [r for r, _ in files]
-    if names["index"] not in rel:
-        errors.append(f"missing {names['index']} (every run rewrites it)")
+    added = new_topics(root, names, rel)
+    if added and names["index"] not in rel:
+        errors.append(f"missing {names['index']}: this delivery adds {', '.join(added[:3])}"
+                      + (f" and {len(added) - 3} more" if len(added) > 3 else ""))
     if names["readme"] not in rel:
         errors.append(f"missing {names['readme']}")
     for r, p in files:
+        if r in checked:
+            continue
         b = os.path.basename(r)
         record_prefix = ent + '/' + names.get('entity_records_dir', kbconf.DEFAULT_NAMES['entity_records_dir']) + '/'
         if r.startswith(record_prefix):
@@ -195,34 +207,58 @@ def load_names(lib):
     return cfg
 
 
+def stop_on(errors, event):
+    """End the preview when the output check found errors."""
+    for e in errors:
+        print(f"Error: {e}")
+    if errors:
+        event["check_errors"] = error_kinds(errors)
+        print("Result: check failed, nothing planned")
+        sys.exit(3)
+
+
 def cmd_preview(a):
-    """Check the output and write the plan. The usage event gets the stage times (entity_ms, check_ms,
+    """Check the output and write the plan. The usage event gets the stage times (check_ms, entity_ms,
     related_ms, scan_ms, plan_ms; delivery adds write_ms and push_ms), the kinds of the errors when the
-    check fails (check_errors) and the number of class-A candidates when the scan stops it (class_a_candidates)."""
+    check fails (check_errors), the extraction batches and those refused (extraction), and the number of
+    class-A candidates when the scan stops it (class_a_candidates)."""
     event = getattr(a, "event", None)
     event = {} if event is None else event
     stages = event.setdefault("stages", {})
     cfg = load_names(a.library)
     names = cfg["names"]
     root = os.path.dirname(cfg["_path"])
+    # The output itself is checked before the entity stage, which takes seconds and writes into it.
+    started = time.perf_counter()
+    files, errors = check_output(root, a.out, names, a.max_name_len, allow_sources=not a.in_place)
+    event["files"] = len(files)
+    errors += changelog_noise(root, names, files)
+    if a.in_place:  # repository files belong to the repository, never to an intake
+        errors += [f"repository file must not be delivered: {r}" for r, _ in files
+                   if r in REPO_FILES or os.path.basename(r).startswith(".")]
+    stages["check_ms"] = ms_since(started)
+    stop_on(errors, event)
     started = time.perf_counter()
     if a.in_place:
+        extraction = {}
         try:
-            entity_intake.prepare_output(root, a.out)
+            entity_intake.prepare_output(root, a.out, extraction)
         except (ValueError, KeyError, OSError, TypeError):
             # Raw files remain in out; do not lose originals on extraction failure.
             stages["entity_ms"] = ms_since(started)
             event["check_errors"] = {"entity": 1}
             print('Entity integration failed; original output preserved. Repair extraction or queue it for retry.')
             sys.exit(3)
+        if extraction["batches"]:
+            event["extraction"] = extraction
+        if extraction["refused"]:
+            print(f"Entity extraction: {extraction['refused']} of {extraction['batches']} batches refused (the log "
+                  "says why); their sources keep their review task")
     stages["entity_ms"] = ms_since(started)
     started = time.perf_counter()
-    files, errors = check_output(a.out, names, a.max_name_len, allow_sources=not a.in_place)
+    files, errors = check_output(root, a.out, names, a.max_name_len, allow_sources=not a.in_place,
+                                 checked={r for r, _ in files})
     event["files"] = len(files)
-    errors += changelog_noise(root, names, files)
-    if a.in_place:  # repository files belong to the repository, never to an intake
-        errors += [f"repository file must not be delivered: {r}" for r, _ in files
-                   if r in REPO_FILES or os.path.basename(r).startswith(".")]
     record_state = Path(a.out) / names['entities_dir'] / names.get('entity_records_dir', kbconf.DEFAULT_NAMES['entity_records_dir']) / 'state.json'
     if record_state.exists():
         try:
@@ -233,13 +269,8 @@ def cmd_preview(a):
                     errors.append('entity record disagrees with authoritative state')
         except (ValueError, OSError, KeyError, TypeError):
             errors.append('entity record validation failed')
-    stages["check_ms"] = ms_since(started)
-    for e in errors:
-        print(f"Error: {e}")
-    if errors:
-        event["check_errors"] = error_kinds(errors)
-        print("Result: check failed, nothing planned")
-        sys.exit(3)
+    stages["check_ms"] += ms_since(started)
+    stop_on(errors, event)
     started = time.perf_counter()
     if a.in_place and cfg.get("metadata", "yaml") == "yaml":
         files = with_related_lists(root, cfg, files, os.path.dirname(os.path.abspath(a.plan)))
@@ -358,7 +389,10 @@ def line_delta(old, new):
     """The " (+a -b lines)" between the current file and its new version, for an in-place preview.
 
     A line-by-line comparison of very large files takes too long, so when either file is larger than
-    LINE_DELTA_MAX_BYTES the count is skipped."""
+    LINE_DELTA_MAX_BYTES the count is skipped. The entity records (JSON) get none: they are generated, and
+    comparing them takes longer than the rest of the preview."""
+    if new.lower().endswith(".json"):
+        return ""
     try:
         if max(os.path.getsize(old), os.path.getsize(new)) > LINE_DELTA_MAX_BYTES:
             return " (large file, line count skipped)"

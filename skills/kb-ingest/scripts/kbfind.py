@@ -42,7 +42,10 @@ stdout: the result. stderr: log. Exit code: 0 (also when nothing matched); 2 bad
 """
 import argparse
 import bisect
+import concurrent.futures
+import functools
 import json
+import multiprocessing
 import time
 import logging
 import os
@@ -70,6 +73,8 @@ FILE_NAME_RE = re.compile(r"^\d{2}_[^_\s]+_[^_\s]+_(.+?)(?:\.md)?$")  # <partiti
 MANY_FILES = 30  # source files with hits above which the output suggests narrowing the search
 NAMED_RE = re.compile(r"[^\s|｜\[\]()（）]+\.md")  # file names on a file index line
 NOTES_SHOWN, NOTE_BLOCKS = 3, 2  # quick notes shown with blocks (at most --max-files), blocks per note
+PARALLEL_FILES = 500  # source files from which on several processes read them; fewer are read sooner by one
+MAX_PROCESSES = 4
 # A header field whose value starts with a date: the first one is the document date (both metadata
 # styles put it first). Used for ranking only.
 DATE_FIELD_RE = re.compile(r"^\s*[^\s:：#|][^:：]{0,40}[:：]\s*[\"']?(\d{4})-(\d{2})-(\d{2})(?!\d)")
@@ -415,6 +420,41 @@ def line_hits(path, rxs):
     return lines, hits
 
 
+def enough(count, need_all, got):
+    """Whether a block or name holding the groups got (of count) is a hit."""
+    return len(got) == count if need_all else bool(got)
+
+
+def scan_source(root, rxs, need_all, job):
+    """(hits, document date) of one source file; job is its name and the groups its name or index line holds."""
+    f, name_got = job
+    lines, hits = file_hits(os.path.join(root, f), rxs, need_all)
+    hits = [h for h in hits if enough(len(rxs), need_all, h[1])]
+    if not hits and name_got and enough(len(rxs), need_all, name_got):  # by its name alone: show its opening block
+        first = next((b for b in blocks(lines) if b[3] != "heading"), None) or (1, 1, (), "line", None)
+        hits = [(first, name_got)]
+    return hits, doc_date(lines) if hits else ""
+
+
+def processes():
+    """How many processes may read the source files: one where a process cannot start as a copy of this one."""
+    return min(MAX_PROCESSES, len(os.sched_getaffinity(0))) if sys.platform.startswith("linux") else 1
+
+
+def scan_sources(root, rxs, need_all, jobs):
+    """scan_source of every job, in their order. In a large library several processes share the files; where
+    they cannot run, or one of them dies, this one reads them all."""
+    one = functools.partial(scan_source, root, rxs, need_all)
+    n = processes() if len(jobs) >= PARALLEL_FILES else 1
+    if n > 1:
+        try:
+            with concurrent.futures.ProcessPoolExecutor(n, multiprocessing.get_context("fork")) as pool:
+                return list(pool.map(one, jobs, chunksize=32))
+        except (OSError, ImportError, NotImplementedError, concurrent.futures.BrokenExecutor) as e:
+            log.info("one process reads all files: %s", e)
+    return [one(job) for job in jobs]
+
+
 def block_text(lines, b):
     where_in = " > ".join(b[2]) or "(no heading)"
     lines_txt = f"line {b[0]}" if b[0] == b[1] else f"lines {b[0]}-{b[1]}"
@@ -477,7 +517,7 @@ def ask(root, groups, need_all=False, entities=False, max_files=5, per_file=4, p
         read_paths.add(summ["spec"])
     expanded = expand(groups, spec_text)
     rxs = [wording_re(w) for w, _ in expanded]
-    keep = (lambda got: len(got) == len(rxs)) if need_all else (lambda got: bool(got))
+    keep = functools.partial(enough, len(rxs), need_all)
     out = Out(budget)
     summary_hits, searched, found, secondary_hits = {}, 0, [], 0
     index_state, notes_hits, entity_hits = "skipped", 0, 0
@@ -606,22 +646,18 @@ def ask(root, groups, need_all=False, entities=False, max_files=5, per_file=4, p
                 if index:
                     index.close()
     rank = {}  # file -> (keyword groups it holds anywhere, its document date)
+    jobs = []  # (file, keyword groups its name or index line holds)
     for f in files:
         if candidates is not None and f not in candidates and f not in index_groups:
             continue
         read_paths.add(f)
-        lines, hits = file_hits(os.path.join(root, f), rxs, need_all)
-        hits = [h for h in hits if keep(h[1])]
         name_got = frozenset(k for k, rx in enumerate(rxs) if rx and rx.search(f[:-3]))
-        name_got |= index_groups.get(f, frozenset())
-        if not hits and name_got and keep(name_got):  # found by its name alone: show its opening block
-            first = next((b for b in blocks(lines) if b[3] != "heading"), None) or (1, 1, (), "line", None)
-            hits = [(first, name_got)]
+        jobs.append((f, name_got | index_groups.get(f, frozenset())))
+    for (f, name_got), (hits, date) in zip(jobs, scan_sources(root, rxs, need_all, jobs)):
         if hits:
-            in_name = bool(name_got)
             in_meta = any(b[3] == "front matter" for b, _ in hits)
-            rank[f] = (len(name_got.union(*(got for _, got in hits))), doc_date(lines))
-            found.append((f, lines, hits, in_name, in_meta))
+            rank[f] = (len(name_got.union(*(got for _, got in hits))), date)
+            found.append((f, hits, bool(name_got), in_meta))
     stems = sorted(f[:-3] for f in files if f.endswith(".md")) if card_text else []
     named = {x[0] for x in found if card_text and cited(card_text, x[0][:-3], stems)}
     # secondary sources last (unless asked for); then files the status card names; then more keywords
@@ -633,25 +669,26 @@ def ask(root, groups, need_all=False, entities=False, max_files=5, per_file=4, p
     def order(x):
         f = x[0]
         groups, date = rank[f]
-        return (bool(secondary) and f.startswith(secondary), f not in named, -groups, not x[3], not x[4],
-                not date, -int(date.replace("-", "")) if date else 0, -len(x[2]), f)
+        return (bool(secondary) and f.startswith(secondary), f not in named, -groups, not x[2], not x[3],
+                not date, -int(date.replace("-", "")) if date else 0, -len(x[1]), f)
     found.sort(key=order)
     if manifest:
         # Preserve full navigation outside the short conversational window.
         inventory = {'schema': 1, 'root': os.path.realpath(root), 'scope': 'eligible root source files',
                      'coverage_complete': False, 'summaries': summ,
-                     'candidates': [{'path': f, 'text_sha256': kbwork.sha('\n'.join(lines)),
+                     'candidates': [{'path': f, 'text_sha256': kbwork.sha('\n'.join(read_lines(os.path.join(root, f)))),
                                      'blocks': [{'start_line': b[0], 'end_line': b[1]} for b, _ in hits]}
-                                    for f, lines, hits, _, _ in found]}
+                                    for f, hits, _, _ in found]}
         kbwork.private_output(manifest, json.dumps(inventory, ensure_ascii=False, indent=2), root)
     log.debug("source files with hits: %d (in the name: %d, in the front matter: %d)",
-              len(found), sum(x[3] for x in found), sum(x[4] for x in found))
+              len(found), sum(x[2] for x in found), sum(x[3] for x in found))
     out.add(f"\n== source files | {len(files)} searched | {len(found)} with hits"
             + (f" (showing {min(len(found), max_files)})" if found else ""))
     if secondary_hits:
         out.add(f"secondary sources ranked last: {secondary_hits} with hits; rerun with --include-secondary "
                 "when the question is about who said what or when, or the other sources do not answer it")
-    for f, lines, hits, in_name, in_meta in found[:max_files]:
+    for f, hits, in_name, in_meta in found[:max_files]:
+        lines = read_lines(os.path.join(root, f))
         tag = (" | named in the status card" if f in named else "") + (" | keyword in the file name"
                if in_name else " | keyword in the front matter" if in_meta else "")
         out.add(f"\n= {f} | {len(hits)} blocks | {len(lines)} lines{tag}")
@@ -662,13 +699,13 @@ def ask(root, groups, need_all=False, entities=False, max_files=5, per_file=4, p
             out.add(block_text(lines, b), f"{f} lines {b[0]}-{b[1]}")
     if len(found) > max_files:
         rest = found[max_files:]
-        by_name = [x[0] for x in rest if x[3]]
+        by_name = [x[0] for x in rest if x[2]]
         if by_name:
             out.add("also with a keyword in the file name: " + ", ".join(by_name[:MANY_FILES])
                     + (" ..." if len(by_name) > MANY_FILES else ""))
-        others = [x for x in rest if not x[3]]
+        others = [x for x in rest if not x[2]]
         if others:
-            out.add("also with hits: " + ", ".join(f"{f} ({len(h)})" for f, _, h, _, _ in others[:15])
+            out.add("also with hits: " + ", ".join(f"{f} ({len(h)})" for f, h, _, _ in others[:15])
                     + (" ..." if len(others) > 15 else ""))
     if len(found) > MANY_FILES:
         out.add(f"many files hit ({len(found)}): add a keyword for the subject or occasion, or rerun with --all "

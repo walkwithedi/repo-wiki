@@ -1,8 +1,11 @@
 #!/usr/bin/env python3
 """Person extraction batches for mail sources: name and address pairs checked against the source text.
 
-Reads the private file written by `kbentity.py pending ROOT --out FILE` and writes
-an extraction list for package.py (WORK/entity-extractions.json) or `kbentity.py integrate`.
+Writes an extraction list for package.py (WORK/entity-extractions.json) or `kbentity.py integrate`,
+one batch for each mail of
+- the coming delivery (--delivery OUT), read there: a mail whose conclusions this round added is no
+  longer the file the library holds, and is extracted in the version that is delivered;
+- the private file written by `kbentity.py pending ROOT --out FILE` (--pending FILE), read in the library.
 
 Rules:
 - Only mail sources (kbwork.is_email_source) are processed; anything else is skipped.
@@ -146,11 +149,20 @@ def extract(text, seen=None):
     return list(candidates.values()), facts
 
 
-def build(root, selected, now):
+def delivered_mails(folder):
+    """Source groups, as kbentity.py pending selects them, of the mails in a delivery folder."""
+    files = [p for p in sorted(Path(folder).glob('*.md')) if not p.name.startswith('_')]
+    return [{'path': p.name, 'source_id': p.name, 'version': hashlib.sha256(p.read_bytes()).hexdigest()}
+            for p in files if kbwork.is_email_source(p.read_text(encoding='utf-8'))]
+
+
+def build(root, selected, now, delivery=None):
     seen = library_pairing(root)
     batches, skipped = [], Counter()
-    for group in selected:
-        p = Path(root) / group['path']
+    delivered = delivered_mails(delivery) if delivery else []
+    here = {group['path'] for group in delivered}
+    for group in delivered + [g for g in selected if g['path'] not in here]:
+        p = Path(delivery if group['path'] in here else root) / group['path']
         if not p.is_file():
             skipped['missing'] += 1
             continue
@@ -182,21 +194,24 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     kbconf.add_log_args(ap)
     ap.add_argument('root', help='library root')
-    ap.add_argument('--pending', required=True, help='private file from kbentity.py pending --out')
+    ap.add_argument('--delivery', help='out folder of the coming delivery: every mail in it is extracted')
+    ap.add_argument('--pending', help='private file from kbentity.py pending --out: the waiting mails in it are too')
     ap.add_argument('--out', required=True, help='extraction list, outside the library')
     a = ap.parse_args()
+    if not a.delivery and not a.pending:
+        ap.error('name the mails with --delivery, --pending or both')
     kbconf.setup_logging(a.log_level)
     root, out = Path(a.root).resolve(), Path(a.out).resolve()
     if out == root or root in out.parents:
         log.error('extraction output must be outside the library')
         return 3
     try:
-        selected = json.loads(Path(a.pending).read_text(encoding='utf-8'))['navigation']['selected']
+        selected = json.loads(Path(a.pending).read_text(encoding='utf-8'))['navigation']['selected'] if a.pending else []
     except (OSError, ValueError, KeyError):
         log.error('pending file unreadable; run kbentity.py pending ROOT --out FILE first')
         return 3
     now = datetime.now(timezone.utc).isoformat(timespec='seconds')
-    batches, skipped = build(root, selected, now)
+    batches, skipped = build(root, selected, now, a.delivery)
     out.write_text(json.dumps(batches, ensure_ascii=False, indent=1), encoding='utf-8')
     with_address = sum(1 for b in batches for c in b['candidates'] if 'verified_identifiers' in c)
     summary = {'sources': len(batches), 'candidates': sum(len(b['candidates']) for b in batches),

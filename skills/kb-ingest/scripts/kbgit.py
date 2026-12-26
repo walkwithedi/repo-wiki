@@ -78,8 +78,8 @@ def delays():
     return [float(x) for x in raw.split(",") if x] if raw is not None else [2, 4, 8, 16]
 
 
-def git(root, *args, check=True, stdin=None, env=None):
-    cmd = ["git", "-C", root, "-c", "core.quotepath=false", *args]
+def git(root, *args, check=True, stdin=None, env=None, config=()):
+    cmd = ["git", "-C", root, "-c", "core.quotepath=false", *(x for c in config for x in ("-c", c)), *args]
     log.debug("run: %s", " ".join(cmd))
     p = subprocess.run(cmd, input=stdin, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
                        encoding="utf-8", errors="replace", env=env)
@@ -88,11 +88,11 @@ def git(root, *args, check=True, stdin=None, env=None):
     return p
 
 
-def with_retry(root, *args):
+def with_retry(root, *args, config=()):
     """A network command, retried on network errors only."""
     waits = delays()
     for attempt in range(len(waits) + 1):
-        p = git(root, *args, check=False)
+        p = git(root, *args, check=False, config=config)
         if not p.returncode:
             return p
         msg = (p.stderr or p.stdout).strip()
@@ -444,7 +444,9 @@ def cmd_commit(a):
             print(f"not pushed: git pull failed ({msg_[-1] if msg_ else 'no message'}); the commit {head} is local only")
             return 5 if not NETWORK.search(p.stderr or "") else 4
         head = short(root)
-        p = with_retry(root, "push", "origin", f"HEAD:{br}")
+        # The entity records are a few large JSON files: comparing each with 10 others (git's default) takes
+        # longer than everything else in the push and saves nothing over 2.
+        p = with_retry(root, "push", "origin", f"HEAD:{br}", config=("pack.window=2",))
         if not p.returncode:
             print(f"pushed: {head} to origin/{br}")
             return 0

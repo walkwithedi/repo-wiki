@@ -28,14 +28,21 @@ before the assistant places the items, and step 4, output and delivery preparati
       names and aliases it holds and the status-card lines that name them (in place of searching every
       name by hand), and a batch summary: duplicate uploads, items whose original must be read by
       hand, pictures against the image limit.
+  unregistered --library ROOT
+      The files that reached the library folder without intake: Markdown files directly in ROOT, no summary
+      file, without a row in the file index. Those without metadata whose series has a registered file (same
+      partition, topic and type, short titles that differ only in their digits) are to register: the metadata
+      of the newest registered one is printed as the pattern for theirs. The others are only named.
   file-batch DECISIONS.json --library ROOT --work WORK --out OUT [--fast] [--backend github|local] [--max-len N]
       Files every decided item of a batch into one output folder. DECISIONS.json is a list
       of {"n", "partition", "topic", "type", "title", "orig", "source" (optional), "same_version"
       (optional), "distinct" (optional), "close_read" (optional, --fast)}; WORK/head_N.md (metadata, section labels and key conclusions)
-      and WORK/body_N.md must exist. Every name is built and checked first (too long, already in the
-      index without same_version, a possible version family without distinct, with an indexed file or
-      among the batch's own items, two items with one name or one content): any problem lists every item to decide and writes
-      nothing. Then each topic file is assembled into OUT, the index copy in WORK is updated (only when
+      and WORK/body_N.md must exist. An item with "in_place": true registers a file that lies in the library
+      folder under the name the item builds and has no index row: that file is its body as it is, in place of
+      WORK/body_N.md, and "orig" is its own name when left out. Every name is built and checked first (too
+      long, already in the index without same_version, a possible version family without distinct, with an
+      indexed file or among the batch's own items, two items with one name or one content): any problem lists
+      every item to decide and writes nothing. Then each topic file is assembled into OUT, the index copy in WORK is updated (only when
       every item passed) and written into OUT. With --fast (fast intake, a group of items delivered
       together) it also adds the pending mark to close_read items, updates the consolidation queue copy
       and writes queue and readme into OUT, ready for package.py preview. Without it: no consolidation queue, no readme: write the readme by
@@ -58,6 +65,7 @@ import sys
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import index_tool  # noqa: E402
 import kbconf  # noqa: E402
+import kbfind  # noqa: E402
 import kbusage  # noqa: E402
 import meta  # noqa: E402
 
@@ -395,6 +403,49 @@ def cmd_scan_batch(a):
     return 0
 
 
+# ---------- unregistered ----------
+
+def metadata_block(text):
+    """The metadata at the start of a topic file: the front matter, else the lines up to the first blank one."""
+    lines = text.split("\n")
+    closing = "---" if lines[0].strip() == "---" else ""
+    end = next((i for i, ln in enumerate(lines[1:], 1) if ln.strip() == closing), len(lines))
+    return "\n".join(lines[:end + bool(closing)])
+
+
+def cmd_unregistered(a):
+    cfg = load(a.library)
+    root, names = library_root(cfg), cfg["names"]
+    index = find_summary(root, names, "index")
+    if not index:
+        print("refused: no file index in the library")
+        return 2
+    rows = {r[1] for r in index_tool.parse(index)[1]}
+    files = [f for f in sorted(os.listdir(root)) if not kbfind.ignored(f, names)]
+    newest = {index_tool.series_key(f): f for f in files if f in rows}  # sorted by name: the last one stays
+    summary = set(kbfind.summary_files(root, names).values())
+    series, left = {}, []
+    for f in files:
+        if f in rows or f in summary:
+            continue
+        with open(os.path.join(root, f), encoding="utf-8", errors="replace") as h:
+            described = h.readline().strip() == "---"
+        pattern = newest.get(index_tool.series_key(f))
+        if pattern and not described:
+            series.setdefault(pattern, []).append(f)
+        else:
+            left.append((f, "has metadata, no index row" if described else "no registered file of its series"))
+    a.event["files"] = sum(map(len, series.values())) + len(left)
+    print(f"unregistered: {a.event['files']} | to register: {a.event['files'] - len(left)}")
+    for pattern, new in series.items():
+        with open(os.path.join(root, pattern), encoding="utf-8") as h:
+            block = metadata_block(h.read().replace("\r\n", "\n"))
+        print("\n".join([*(f"register: {f}" for f in new), f"metadata of {pattern}, the pattern for theirs:", block]))
+    for f, why in left:
+        print(f"left as it is ({why}): {f}")
+    return 0
+
+
 # ---------- file ----------
 
 def queue_lines(path, lang):
@@ -429,7 +480,8 @@ def readme(lang, name, orig, close, same):
 def readme_batch(lang, plan, close):
     """One readme for a group of fast-intake items; plan rows as in cmd_file_batch, close the close-read names."""
     def rows(same, text):
-        return [text.format(p[1], p[2]) for p in plan if p[4] == same]
+        already = "库内原有文件，补登记" if lang == "zh" else "a file already in the folder"
+        return [text.format(p[1], already if p[2] == p[1] else p[2]) for p in plan if p[4] == same]
     if lang == "zh":
         return "\n".join(["1. 新增文件", *(rows(False, "   {}（来自 {}）") or ["   无"]),
                           "2. 更新文件", *(rows(True, "   {}（同名新版本，来自 {}）") or ["   无"]),
@@ -573,12 +625,13 @@ def cmd_file_batch(a):
     for it in items:
         try:
             n = int(it["n"])
-            fields = {k: str(it[k]) for k in ("partition", "topic", "type", "title", "orig")}
-        except (KeyError, TypeError, ValueError) as e:
+            in_place = bool(it.get("in_place"))
+            fields = {k: str(it[k]) for k in ("partition", "topic", "type", "title") + (() if in_place else ("orig",))}
+        except (AttributeError, KeyError, TypeError, ValueError) as e:
             problems.append(f"item {it!r}: missing or bad field {e}")
             continue
         head_p, body_p = (os.path.join(a.work, f"{k}_{n}.md") for k in ("head", "body"))
-        missing = [p for p in (head_p, body_p) if not os.path.isfile(p)]
+        missing = [p for p in ((head_p,) if in_place else (head_p, body_p)) if not os.path.isfile(p)]
         if missing:
             problems.append(f"item {n}: not found: {', '.join(missing)}")
             continue
@@ -595,12 +648,19 @@ def cmd_file_batch(a):
             continue
         seen[name] = n
         same, distinct = bool(it.get("same_version")), bool(it.get("distinct"))
-        _, out = run("index_tool.py", "check", index, "--orig", fields["orig"], "--name", name)
+        orig = str(it.get("orig") or name)
+        _, out = run("index_tool.py", "check", index, "--orig", orig, "--name", name)
         hit, family = check_lines(out)
-        family = [] if hit else family
+        if in_place:
+            body_p = os.path.join(root, name)
+            if hit or not os.path.isfile(body_p):
+                problems.append(f"item {n}: in_place, but {name} " + ("has an index row" if hit else
+                                "is no file in the library folder: give the four parts of its present name"))
+                continue
+        family = [] if hit or in_place else family
         families += bool(family)
         distincts += bool(family) and distinct
-        if not hit and not same:
+        if not hit and not same and not in_place:
             batch.append((n, name, distinct, bool(family)))
         if hit and not same:
             problems.append(f"item {n}: {name} is in the index ({hit[0]}): the next version of that file -> "
@@ -615,7 +675,7 @@ def cmd_file_batch(a):
                             "of one of them -> its short title and \"same_version\": true; a series item or "
                             "different material -> \"distinct\": true")
             continue
-        source = it.get("source") or ""
+        source = it.get("source") or (body_p if in_place else "")
         if source and not os.path.isfile(source):
             problems.append(f"item {n}: source not found: {source}")
             continue
@@ -627,7 +687,7 @@ def cmd_file_batch(a):
             contents[content] = n
         if a.fast and it.get("close_read"):
             close.add(name)
-        plan.append((n, name, fields["orig"], source, same, head_p, body_p))
+        plan.append((n, name, orig, source, same, head_p, body_p))
     # Versions of one material among the batch's own new names: the index does not hold them yet, so
     # compare the items with each other; two or more not filed as distinct would enter together.
     groups = {}
@@ -763,9 +823,11 @@ def main():
     p.add_argument("--spec", help="the spec, if not <work>/<spec name> or the library's")
     p.add_argument("--max-heading-len", type=int, default=0, help="Table D heading limit")
     p.add_argument("--no-convert", action="store_true", help="the user asked not to convert this time")
+    p = sub.add_parser("unregistered")
+    p.add_argument("--library", required=True, help="library root or its _kb.json")
     p = sub.add_parser("file-batch")
-    p.add_argument("decisions", help="JSON list: n, partition, topic, type, title, orig, source, same_version, "
-                                     "distinct")
+    p.add_argument("decisions", help="JSON list: n, partition, topic, type, title, orig, source, in_place, "
+                                     "same_version, distinct")
     p.add_argument("--library", required=True)
     p.add_argument("--work", required=True)
     p.add_argument("--out", required=True, help="output folder of this batch, empty or new")
@@ -777,7 +839,8 @@ def main():
     kbusage.add_sub_args(sub)
     a = ap.parse_args()
     kbconf.setup_logging(a.log_level)
-    cmd = {"scan": cmd_scan, "file": cmd_file, "scan-batch": cmd_scan_batch, "file-batch": cmd_file_batch}[a.cmd]
+    cmd = {"scan": cmd_scan, "file": cmd_file, "scan-batch": cmd_scan_batch, "unregistered": cmd_unregistered,
+           "file-batch": cmd_file_batch}[a.cmd]
 
     def dispatch(event):
         a.event = event

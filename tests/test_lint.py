@@ -127,6 +127,16 @@ class LintTest(unittest.TestCase):
         self.assertIn("14. Class-A candidates: 1", out)
         self.assertNotIn(card_number(), out)
 
+    def test_status_card_items_without_a_number(self):
+        # a card written as plain paragraphs has its values checked like a numbered one
+        write(os.path.join(self.lib, "00_状态卡.md"), "# 状态卡\n最后更新：2026-09-05\n\n## 示例\n\n"
+              "示例系统容量 1200 台（依据：[[02_示例议题_纪要_九月例会]]）\n"
+              "示例平台容量 3400 台（依据：[[02_不存在的文件]]）\n没有依据的说明，5600 台\n")
+        out = self.lint()
+        self.assertIn("13. Status-card values: 1 items checked", out)
+        self.assertRegex(out, r"Line 6 \(示例系统容量.*\): number not found in 02_示例议题_纪要_九月例会: 1200")
+        self.assertNotIn("3400", out)   # its basis file is missing: check 6 reports that
+
     def test_version_families(self):
         ok = {"分区": '"02"', "议题": '"示例议题"', "文档日期": "2026-09-01"}
         for name in ("02_示例议题_方案_预算-V1.md", "02_示例议题_方案_预算-V2.md", "02_示例议题_方案_预算20260901.md",

@@ -11,11 +11,16 @@ PATCH.json is a list of changes, applied together:
   {"op": "insert_after", "anchor": "<line(s)>", "new": "<text>"}
   {"op": "insert_before", "anchor": "<line(s)>", "new": "<text>"}
   {"op": "set_field", "field": "<label>", "value": "<value>"}
+  {"op": "renumber", "section": "<heading line>"}
 
 "old" and "anchor" are one or more whole lines copied from OLD (trailing spaces aside); each must occur
 exactly once, so add the line before or after when a line occurs more than once. "new" may hold several
 lines. set_field changes the value of the first line that starts with the label followed by a colon
 (last updated, version, entries; front matter too). Several inserts at one place keep their order.
+renumber comes after the other changes: it numbers the items of the section again in their order, up to the
+next heading of its level or above, from the number the section began with, and sets a count that ends the
+heading, such as （12条） or (12 items). The first numbered line shows how the items are numbered (3. 3、 (3)
+第3条, or the first column of a table); indented lines and lines numbered another way stay as they are.
 Nothing is written when any change does not fit: a wording not found or found more than once, a field
 not found, changes that overlap, an insert anchored on a line that is replaced or deleted.
 
@@ -24,6 +29,7 @@ It writes the change list for card_check.py (--changes, default NEW with .change
   Delete item: <old wording> (<reason>)
   Add: <new wording>
   Field <label>: <old value> -> <new value>
+  Renumber <heading>: <first> to <last> (table rows also as Item lines, since their number is a cell)
 With --check it runs card_check.py OLD NEW --changes ... right after and exits with its result, so one
 call patches and checks. NEW keeps OLD's line breaks as LF, its encoding as UTF-8 and its final newline.
 A NEW inside a library root (next to _kb.json) is refused: patch into the work folder's out folder.
@@ -42,7 +48,11 @@ import sys
 log = logging.getLogger("card_patch")
 LOG_FORMAT = "%(asctime)s [%(levelname)s] %(name)s.%(funcName)s:%(lineno)d - %(message)s"
 HERE = os.path.dirname(os.path.abspath(__file__))
-OPS = ("replace", "delete", "insert_after", "insert_before", "set_field")
+OPS = ("replace", "delete", "insert_after", "insert_before", "set_field", "renumber")
+TABLE_NUMBER = re.compile(r"(\|\s*)(\d+)(?=\s*\|)")
+NUMBERS = (re.compile(r"()(\d+)(?=[.、．)）](?!\d))"), re.compile(r"([（(])(\d+)(?=[)）])"),
+           re.compile(r"(第)(\d+)(?=条)"), TABLE_NUMBER)
+COUNT_RE = re.compile(r"(?<=[（(])\d+(?=\s*(?:条|项|items?)[)）]$)", re.I)
 
 
 class PatchError(Exception):
@@ -105,8 +115,30 @@ def field_re(label):
     return re.compile(r"^(\s*" + re.escape(label) + r"\s*[：:]\s*)(.*)$")
 
 
+def section_end(lines, head):
+    """Index after the last line of the section under lines[head]: the next heading of its level or above."""
+    level = len(lines[head]) - len(lines[head].lstrip("#")) or 6
+    return next((i for i in range(head + 1, len(lines)) if re.match(r"#{1,%d}\s" % level, lines[i])), len(lines))
+
+
+def renumber(lines, head, number, first):
+    """Number the items under lines[head] again, in place; returns the record for the change list."""
+    n, rows = first, []
+    for i in range(head + 1, section_end(lines, head)):
+        m = number.match(lines[i])
+        if m:
+            new = f"{m.group(1)}{n}{lines[i][m.end():]}"
+            if number is TABLE_NUMBER and new != lines[i]:
+                rows.append(f"Item: {lines[i]} -> {new}")
+            lines[i] = new
+            n += 1
+    lines[head] = COUNT_RE.sub(str(n - first), lines[head])
+    return "\n".join([f"Renumber {lines[head]}: {first} to {n - 1}", *rows])
+
+
 def plan(lines, ops):
-    """[(kind, start, end, new lines, record)] sorted for applying; raises PatchError listing every problem."""
+    """[(kind, start, end, new lines, record, op number)] sorted for applying; raises PatchError listing every
+    problem. A renumber has (pattern, first number) for its new lines and gets its record when it is applied."""
     problems, edits, spans, anchors = [], [], [], []
     for k, op in enumerate(ops, 1):
         what = f"change {k} ({op.get('op') if isinstance(op, dict) else '?'})"
@@ -126,6 +158,16 @@ def plan(lines, ops):
                 edits.append(("replace", i, i + 1, [m.group(1) + value],
                               f"Field {label}: {m.group(2).strip()} -> {value}", k))
                 spans.append((i, i + 1, k))
+                continue
+            if kind == "renumber":
+                named = as_lines(op.get("section", ""))  # the heading, perhaps with a line that makes it unique
+                i = locate(lines, named, what) + max((j for j, ln in enumerate(named) if ln.startswith("#")), default=0)
+                items = lines[i + 1:section_end(lines, i)]
+                hit = next(((rx, int(m.group(2))) for ln in items for rx in NUMBERS if (m := rx.match(ln))), None)
+                if hit is None:
+                    raise PatchError(f"{what}: no numbered items under {short([lines[i]])}")
+                edits.append((kind, i + 1, i + 1, hit, "", k))
+                anchors.append((i, i + 1, k))
                 continue
             if kind in ("replace", "delete"):
                 old = as_lines(op.get("old", ""))
@@ -161,8 +203,9 @@ def plan(lines, ops):
     if problems:
         raise PatchError("\n".join(problems))
     # Back to front, so earlier positions stay valid; at one position inserts come before a replace
-    # starting there and keep their own order.
-    return sorted(edits, key=lambda e: (e[1], 0 if e[0] == "insert" else 1, e[5]), reverse=True)
+    # starting there and keep their own order. A renumber follows every change in its section.
+    order = {"renumber": 0, "insert": 1, "replace": 2}
+    return sorted(edits, key=lambda e: (e[1], order[e[0]], e[5]), reverse=True)
 
 
 def apply(text, ops):
@@ -173,10 +216,14 @@ def apply(text, ops):
     stripped = [ln.rstrip() for ln in lines]
     edits = plan(stripped, ops)
     out = list(lines)
-    for kind, start, end, new, _, _ in edits:
-        out[start:end] = new
-    records = [e[4] for e in sorted(edits, key=lambda e: e[5])]
-    return "\n".join(out) + ("\n" if final_newline else ""), records
+    records = {}
+    for kind, start, end, new, record, k in edits:
+        if kind == "renumber":
+            record = renumber(out, start - 1, *new)
+        else:
+            out[start:end] = new
+        records[k] = record
+    return "\n".join(out) + ("\n" if final_newline else ""), [records[k] for k in sorted(records)]
 
 
 def main():
@@ -220,7 +267,8 @@ def main():
         f.write("\n".join(records) + ("\n" if records else ""))
     count = {k: sum(1 for op in ops if op.get("op") == k) for k in OPS}
     print(f"patched: {count['replace']} replaced, {count['delete']} deleted, "
-          f"{count['insert_after'] + count['insert_before']} inserted, {count['set_field']} fields -> {a.out}")
+          f"{count['insert_after'] + count['insert_before']} inserted, {count['set_field']} fields, "
+          f"{count['renumber']} renumbered -> {a.out}")
     print(f"change list: {changes}")
     log.info("old %d lines, new %d lines", old_text.count("\n"), new_text.count("\n"))
     if not a.check:

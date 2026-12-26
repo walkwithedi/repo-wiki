@@ -97,7 +97,7 @@ Glossary not found: do not rewrite it; put this run's fixes, masking and issues 
 ## Readme (five sections)
 
 1. New files
-2. Updated files (the file index always; the spec when rewritten for expansion or new entities)
+2. Updated files (the file index when it changed; the spec when rewritten for expansion or new entities)
 3. Changes (three to five lines, including items not filed and mostly class-A material, new entities; "Topics added this run (please review)" with partition, topic, source, reason and that the user may move or undo it)
 4. New due dates (item | due date | reminder, for syncing with a reminders app; "none" if none)
 5. Library files read (and why any optional file was not read)
