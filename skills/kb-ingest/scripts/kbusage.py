@@ -22,7 +22,16 @@ the push is left to a detached background flush instead.
 
 A record made without a session ID inherits the session hash last used in the same spool when that was
 less than SESSION_INHERIT seconds ago (and carries "session_inherited": true), so scripts run without
---session still join the conversation that called them; with no recent session it is "unknown".
+--session still join the conversation that called them. "host" is the hash of the conversation ID the
+host program puts in the environment (HOST_SESSION_VARS), null where there is none: it stays the same
+when the scripts of one conversation were given different --session values, a session is not inherited
+from another host conversation, and with no session to inherit it serves as the session. With neither
+the session is "unknown".
+
+A query record names the source files shown, in rank order ("shown"); the full order goes to a ranking
+file next to the spool (RANKING_DIR, at most RANKINGS_KEPT files, never pushed). An answer note may list
+its basis files ("basis"); each is recorded with its best rank in the rankings of this conversation,
+whether it was shown, and which query ("ranking") that was; rank null means no query found it.
 
 A task event may carry "result" and "request" (the user's words); feedback's ref_seq points to the
 answer or task event it reacts to. An answer or task note may hold the feedback on the round before
@@ -70,6 +79,9 @@ FLUSH_LOG_MAX = 256 * 1024   # flush.log is emptied before appending once it is 
 RUN_FILE = 'usage-run'
 LAST_SESSION_FILE = 'usage-last-session'   # {"session": <hash>, "t": <epoch seconds>}
 SESSION_INHERIT = 6 * 3600   # seconds a session hash is inherited by records made without one
+HOST_SESSION_VARS = ('CLAUDE_CODE_SESSION_ID',)   # conversation ID set by the program running the scripts
+RANKING_DIR = 'rankings'     # one JSON file per query: {"session", "host", "shown", "summaries", "files"}
+RANKINGS_KEPT = 30
 RUN_RE = re.compile(r'^[0-9a-f]{8}$')
 NOTE_FLUSH_TIMEOUT = 3.0     # note --flush: longest synchronous push before an answer
 RECENT_FAILURE = 300         # seconds: after a failed push, note --flush goes straight to the background
@@ -80,7 +92,7 @@ SESSION_RE = re.compile(r'^(?:[0-9a-f]{16}|unknown)$')
 MONTH_RE = re.compile(r'^\d{4}-\d{2}')
 MISSING_REF = re.compile(r"couldn't find remote ref", re.I)
 NO_OPTION = re.compile(r"unknown option|usage: git fetch", re.I)
-COMMON = ('ts', 'library', 'session', 'run', 'seq', 'event', 'skill', 'skill_version', 'script',
+COMMON = ('ts', 'library', 'session', 'host', 'run', 'seq', 'event', 'skill', 'skill_version', 'script',
           'script_sha', 'entry', 'elapsed_ms', 'exit_code', 'error')
 
 ANSWER_RESULTS = ('answered', 'partial', 'coverage_incomplete', 'not_found', 'no_search')
@@ -88,14 +100,15 @@ FEEDBACK_TYPES = ('source_request', 'correction', 'rephrase', 'followup', 'satis
 TASK_TYPES = ('fast_intake', 'full_intake', 'consolidate', 'archive', 'lint', 'init',
               'note', 'note_filing', 'chat_ingest', 'person_fill')
 OPTIONAL = {
-    'answer': ('question', 'searches', 'final_mode', 'escalated', 'basis_files', 'used_notes',
-               'used_snapshot', 'conflict', 'ref_seq'),
+    'answer': ('question', 'searches', 'other_searches', 'final_mode', 'escalated', 'basis', 'basis_files',
+               'used_notes', 'used_snapshot', 'conflict', 'ref_seq'),
     'feedback': ('summary',),
     'task': ('files', 'confirm_rounds', 'stopped', 'stop_reason', 'result', 'request',
-             'proposed', 'accepted', 'modified', 'rejected', 'conflicts'),
+             'proposed', 'accepted', 'modified', 'rejected', 'conflicts', 'read_full', 'read_part', 'read_name'),
 }
 TASK_RESULTS = ('delivered', 'partial', 'stopped', 'nothing_to_do')
-TASK_COUNTS = ('files', 'confirm_rounds', 'proposed', 'accepted', 'modified', 'rejected', 'conflicts')
+TASK_COUNTS = ('files', 'confirm_rounds', 'proposed', 'accepted', 'modified', 'rejected', 'conflicts',
+               'read_full', 'read_part', 'read_name')
 
 
 _ENABLED = {}
@@ -149,6 +162,11 @@ def session_hash(session):
     if not session:
         return 'unknown'
     return hashlib.sha256(str(session).encode('utf-8')).hexdigest()[:16]
+
+
+def host_hash():
+    """Hash of the conversation ID in the environment, or None."""
+    return next((session_hash(os.environ[k]) for k in HOST_SESSION_VARS if os.environ.get(k)), None)
 
 
 def spool_dir(root):
@@ -279,24 +297,26 @@ def session_for(folder, session):
     """(session hash, inherited) for a record; the caller holds the lock.
 
     A given session is remembered for later records without one; those inherit it for SESSION_INHERIT
-    seconds.
+    seconds, unless it belongs to another host conversation. Next comes the host conversation itself.
     """
     path = folder / LAST_SESSION_FILE
+    host = host_hash()
     if session:
         h = session_hash(session)
         try:
-            write_atomic(path, json.dumps({'session': h, 't': int(time.time())}))
+            write_atomic(path, json.dumps({'session': h, 't': int(time.time()), 'host': host}))
         except OSError as e:
             log.debug('last session not saved: %s', e)
         return h, False
     try:
         last = json.loads(path.read_text(encoding='utf-8'))
         h, t = last['session'], last['t']
-        if SESSION_RE.match(str(h)) and h != 'unknown' and 0 <= time.time() - t < SESSION_INHERIT:
+        same = not host or last.get('host') in (None, host)
+        if same and SESSION_RE.match(str(h)) and h != 'unknown' and 0 <= time.time() - t < SESSION_INHERIT:
             return h, True
-    except (OSError, ValueError, TypeError, KeyError):
+    except (OSError, ValueError, TypeError, KeyError, AttributeError):
         pass
-    return 'unknown', False
+    return host or 'unknown', False
 
 
 def write_atomic(path, text):
@@ -333,7 +353,7 @@ def write_record(root, event, session, script_path, own, fields):
         skill, version, entry = skill_info(script_path)
         rec = dict.fromkeys(COMMON)
         rec.update(ts=kbconf.now(conf['timezone']).isoformat(timespec='seconds'), library=conf['label'],
-                   session=session_hash(session), event=event, skill=skill, skill_version=version,
+                   session=session_hash(session), host=host_hash(), event=event, skill=skill, skill_version=version,
                    script=os.path.basename(script_path), script_sha=script_sha(script_path), entry=entry)
         rec.update(own)
         for k, v in fields.items():
@@ -360,6 +380,61 @@ def write_record(root, event, session, script_path, own, fields):
     except Exception as e:
         log.warning('usage record skipped: %s', e)
         return None
+
+
+def save_ranking(root, session, files, shown, summaries=()):
+    """Keep the full rank order of one query on this machine; returns its ID, or None when not kept."""
+    try:
+        if fcntl is None or enabled(root) is None:
+            return None
+        folder = spool_dir(root) / RANKING_DIR
+        folder.mkdir(parents=True, exist_ok=True)
+        rid = secrets.token_hex(4)
+        write_atomic(folder / f'{time.time_ns()}-{rid}.json', json.dumps(
+            {'session': session_hash(session), 'host': host_hash(), 'shown': shown,
+             'summaries': list(summaries), 'files': list(files)}, ensure_ascii=False))
+        for old in sorted(folder.glob('*.json'))[:-RANKINGS_KEPT]:
+            old.unlink(missing_ok=True)
+        return rid
+    except Exception as e:
+        log.warning('ranking not kept: %s', e)
+        return None
+
+
+def rankings(root, session):
+    """[(ranking ID, ranking)] of this conversation (same host conversation, else same session), oldest first."""
+    host, own, out = host_hash(), session_hash(session), []
+    for path in sorted((spool_dir(root) / RANKING_DIR).glob('*.json')):
+        try:
+            r = json.loads(path.read_text(encoding='utf-8'))
+            if (host and r['host'] == host) or (own != 'unknown' and r['session'] == own):
+                r['at'] = {f: i for i, f in enumerate(r['files'], 1)}
+                out.append((path.stem.split('-')[1], r))
+        except (OSError, ValueError, TypeError, KeyError, IndexError) as e:
+            log.debug('ranking %s not usable: %s', path.name, e)
+    return out
+
+
+def basis_ranks(root, session, basis):
+    """Where the searches of this conversation had each basis file: one record per file.
+
+    kind is "summary", "source" (a file of the library root) or "other" (a folder: notes, entities).
+    A source file carries its best rank (shown before not shown, then the smallest), or null.
+    """
+    kept, out = rankings(root, session), []
+    summaries = {f for _, r in kept for f in r['summaries']}
+    for name in dict.fromkeys(basis):
+        name = name.strip().removeprefix('./')
+        row = {'file': name, 'kind': 'summary' if name in summaries else 'other' if '/' in name else 'source'}
+        if not os.path.isfile(os.path.join(str(root), name)):
+            row['missing'] = True   # not a file of the library: a wrong or shortened name
+        if row['kind'] == 'source':
+            best = min(((r['at'][name] > r['shown'], r['at'][name], rid) for rid, r in kept if name in r['at']),
+                       default=None)
+            row.update(rank=best[1] if best else None, shown=bool(best and not best[0]),
+                       ranking=best[2] if best else None)
+        out.append(row)
+    return out
 
 
 def exit_info(exc):
@@ -742,6 +817,9 @@ def check_note(event, data):
         problems.append(f'{required} must be one of: {", ".join(choices)}')
     if event == 'answer' and 'ref_seq' in data and not positive_int(data['ref_seq']):
         problems.append('ref_seq must be a positive integer')
+    if event == 'answer' and 'basis' in data and not (
+            isinstance(data['basis'], list) and all(isinstance(x, str) and x.strip() for x in data['basis'])):
+        problems.append('basis must be a list of file names')
     if event == 'task':
         if 'result' in data and data['result'] not in TASK_RESULTS:
             problems.append(f'result must be one of: {", ".join(TASK_RESULTS)}')
@@ -766,6 +844,9 @@ def cmd_note(a):
             print(p, file=sys.stderr)
         return 2
     before = data.pop('feedback', None) if a.event != 'feedback' else None
+    if a.event == 'answer' and 'basis' in data:
+        data['basis'] = basis_ranks(a.root, a.session, data['basis'])
+        data.setdefault('basis_files', len(data['basis']))
     notes = ([('feedback', before)] if before else []) + [(a.event, data)]
     recs = [rec for event, fields in notes if (rec := record(a.root, event, session=a.session, **fields))]
     for rec in recs:

@@ -8,6 +8,7 @@ import os
 from pathlib import Path
 import subprocess
 import sys
+import time
 
 import kbconf
 import kbdoctor
@@ -160,7 +161,11 @@ def query(a, event):
         backend = kbdoctor.select_backend(a.root, registry_valid=True)
         if backend['backend'] != 'local':
             print('BACKEND_LIMITED: use an actually authorized connector if available'); return 3
+        start = time.perf_counter()
         freshness = sync(a.root, a.session, a.latest)
+        sync_ms = int((time.perf_counter() - start) * 1000)
+        if kbusage.enabled(a.root):
+            event['commit'] = output(git(a.root, 'rev-parse', '--short=12', 'HEAD')) or None
         event['freshness'] = {'state': freshness.get('state'), 'reused': bool(freshness.get('reused'))}
         # counts only: they tell a real divergence from a shallow clone that lacked the shared commit
         event['freshness'].update({k: freshness[k] for k in ('ahead', 'behind', 'deepened') if k in freshness})
@@ -188,7 +193,13 @@ def query(a, event):
                              diagnostic=a.diagnostic, manifest=a.manifest, stats=stats,
                              include_secondary=a.include_secondary))
         finally:
+            ranked, summaries = stats.pop('ranked', []), stats.pop('summaries', [])
+            stats['stages'] = {'sync_ms': sync_ms, **stats.get('stages', {})}
             event.update(stats)
+            # the names shown go into the record; the full order stays on this machine, where the answer
+            # note looks its basis files up
+            event['shown'] = ranked[:files]
+            event['ranking'] = kbusage.save_ranking(a.root, a.session, ranked, files, summaries)
         if a.diagnostic:
             print(json.dumps({'backend': backend['backend'], 'freshness': freshness, 'tokens': None}), file=sys.stderr)
         return 0

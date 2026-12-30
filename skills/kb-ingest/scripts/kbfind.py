@@ -15,12 +15,12 @@
       other forms of each. It prints the matching blocks of the status card and the file index first
       (up to 15 each), then the open items, change log and glossary, then the quick notes not yet
       filed (newest first, up to 3 with 2 blocks each; unconfirmed), then the source files in the
-      root, ranked: secondary sources last; files that the matching status card blocks name first
-      (with or without .md, never by the beginning of a longer file name); then files holding more of the keywords (in the body, the file name or the source file name on
-      its index line); then a keyword in the file name; then in the front matter; then the newer
+      root, ranked: secondary sources last; files holding more of the keywords first (in the body,
+      the file name or the source file name on its index line); then files that the matching status
+      card blocks name (with or without .md, never by the beginning of a longer file name); then a keyword in the file name; then in the front matter; then the newer
       document date (the first dated header field; undated files after dated ones); then more
-      blocks. At most --max-files with 4 blocks each, the rest by name, those with a keyword in their
-      name listed apart, and a hint to narrow when many files hit. Then the entity pages of these
+      blocks. At most --max-files with 4 blocks each, the next 30 by name in rank order, further ones
+      with a keyword in their name, and a hint to narrow when many files hit. Then the entity pages of these
       keywords and which hits still wait in the consolidation queue. The file index is matched line
       by line. A wording shaped like a library file name (<partition>_<topic>_<type>_<short title>)
       also searches its short title. A wording that starts or ends with a Latin letter or digit
@@ -71,6 +71,10 @@ MESSAGE_RE = re.compile(r"^\d{1,2}:\d{2}(?::\d{2})?\s+[^\s:：][^:：\n]{0,40}[:
 BLOCK_CHARS = 700  # characters of one block printed; the rest is left to a read by line number
 FILE_NAME_RE = re.compile(r"^\d{2}_[^_\s]+_[^_\s]+_(.+?)(?:\.md)?$")  # <partition>_<topic>_<type>_<short title>
 MANY_FILES = 30  # source files with hits above which the output suggests narrowing the search
+NEXT_FILES = 30  # files listed by name after the ones shown with their blocks, in rank order
+NAMED_FILES = 10  # files listed by name further down because a keyword is in their name
+NAMES_SHARE = 8  # one part in this many of the character budget is kept for those names
+LINE_CHARS = 700  # length of a line of names; Out.add cuts lines without a source above 768
 NAMED_RE = re.compile(r"[^\s|｜\[\]()（）]+\.md")  # file names on a file index line
 NOTES_SHOWN, NOTE_BLOCKS = 3, 2  # quick notes shown with blocks (at most --max-files), blocks per note
 PARALLEL_FILES = 500  # source files from which on several processes read them; fewer are read sooner by one
@@ -269,10 +273,66 @@ def wording_re(words):
     rx = re.compile("|".join(alts), re.I)
     # Latin wordings make the pattern slow (it looks around at every position), so a file is first
     # tested for the bare wordings. Only ASCII and CJK wordings: their case folding is known here.
-    if any(re.search(r"[A-Za-z0-9]", w) for w in words) and all(
-            c.isascii() or c.lower() == c.upper() for w in words for c in w):
+    if all(c.isascii() or c.lower() == c.upper() for w in words for c in w):
         LITERALS[rx] = tuple({w.lower() for w in words if w})
     return rx
+
+
+ALNUM = frozenset("abcdefghijklmnopqrstuvwxyz0123456789")
+
+
+def located(text, rxs):
+    """For every pattern the sorted line indexes (from 0) of text holding a match, found by string search
+    with the boundary rule of wording_re; None for a pattern that must be tried on each block."""
+    low, starts, out = None, None, []
+    for rx in rxs:
+        if rx is None:
+            out.append([])
+            continue
+        words = LITERALS.get(rx)
+        if words is None:
+            out.append(None if rx.search(text) else [])
+            continue
+        if low is None:
+            low = folded(text)
+            if len(low) != len(text):  # positions would not fit the lines
+                return [None if r is not None and r.search(text) else [] for r in rxs]
+        got = set()
+        for w in words:
+            i = low.find(w)
+            if i < 0:
+                continue
+            if starts is None:
+                starts = [0]
+                at = text.find("\n")
+                while at >= 0:
+                    starts.append(at + 1)
+                    at = text.find("\n", at + 1)
+            head, tail, n, size = w[0] in ALNUM, w[-1] in ALNUM, len(w), len(low)
+            while i >= 0:
+                j = i + n
+                if (head and i and low[i - 1] in ALNUM) or (tail and j < size and low[j] in ALNUM):
+                    i = low.find(w, i + 1)
+                    continue
+                k = bisect.bisect_right(starts, i) - 1
+                got.add(k)
+                i = low.find(w, starts[k + 1]) if k + 1 < len(starts) else -1
+        out.append(sorted(got))
+    return out
+
+
+def groups_in(where, rxs, first, last, text):
+    """The groups with a match in lines first..last (from 1); where is what located returned, text the block."""
+    got = []
+    for k, rows in enumerate(where):
+        if rows is None:
+            if rxs[k] is not None and rxs[k].search(text):
+                got.append(k)
+        elif rows:
+            i = bisect.bisect_left(rows, first - 1)
+            if i < len(rows) and rows[i] < last:
+                got.append(k)
+    return frozenset(got)
 
 
 LITERALS = {}  # compiled wording pattern -> its lower-case wordings, for present()
@@ -384,7 +444,8 @@ def file_hits(path, rxs, need_all=False):
     lines = read_lines(path)
     hits = []
     whole = "\n".join(lines)
-    rxs = present(whole, rxs)
+    where = located(whole, rxs)
+    rxs = [rx if rows is None or rows else None for rx, rows in zip(rxs, where)]
     # most files: no wording at all (or not every keyword), no need to split
     if not any(rxs) or (need_all and not all(rxs)):
         return lines, hits
@@ -394,7 +455,7 @@ def file_hits(path, rxs, need_all=False):
             text = lines[b[0] - 1]
         else:
             text = "\n".join(lines[b[0] - 1:b[1]])
-        got = frozenset(k for k, rx in enumerate(rxs) if rx and rx.search(text))
+        got = groups_in(where, rxs, b[0], b[1], text)
         if MESSAGE_RE.match(text):
             for part, value in zip(chat, (b, text, got)):
                 part.append(value)
@@ -410,11 +471,12 @@ def line_hits(path, rxs):
     (the file index) whose entries are not separated by blank lines."""
     lines = read_lines(path)
     hits = []
-    rxs = present("\n".join(lines), rxs)
-    if not any(rxs):
+    whole = "\n".join(lines)
+    where = located(whole, rxs)
+    if not any(rows is None or rows for rows in where):
         return lines, hits
     for i, line in enumerate(lines):
-        got = frozenset(k for k, rx in enumerate(rxs) if rx and rx.search(line))
+        got = groups_in(where, rxs, i + 1, i + 1, line)
         if got and line.strip():
             hits.append(((i + 1, i + 1, (), "line", None), got))
     return lines, hits
@@ -501,14 +563,36 @@ class Out:
             self.used += len(text) + 1
         return True
 
+    def names(self, title, names):
+        """File names, comma separated, in lines of at most LINE_CHARS; those that do not fit are left out
+        without a note (they are no evidence), and some room stays for the lines that follow."""
+        room, line = self.budget - self.used - LINE_CHARS // 2, title
+        for k, name in enumerate(names):
+            if room < len(line) + len(name) + 3:
+                break
+            if len(line) + len(name) + 2 > LINE_CHARS and line.strip() and line != title:
+                self.add(line.rstrip())
+                room, line = room - len(line), "  "
+            line += name + (", " if k + 1 < len(names) else "")
+        if line.strip() and line != title:
+            self.add(line.rstrip().rstrip(","))
+
 
 def ask(root, groups, need_all=False, entities=False, max_files=5, per_file=4, per_summary=8, budget=12000, mode="L2", diagnostic=False, manifest=None, stats=None, include_secondary=False):
     """Search the library and return the evidence text.
 
-    When stats is a dict it is filled with counters about the search (for usage logging);
-    the returned text does not depend on it.
+    When stats is a dict it is filled with counters about the search (for usage logging), the time of
+    each stage, and two name lists: "ranked", every source file with hits in the order found, and
+    "summaries", the summary files read. The returned text does not depend on it.
     """
     started = time.monotonic()
+    marks = {}  # stage -> milliseconds
+    lap = [time.perf_counter()]
+
+    def mark(stage):
+        now = time.perf_counter()
+        marks[stage] = marks.get(stage, 0) + int((now - lap[0]) * 1000)
+        lap[0] = now
     read_paths = set()
     names = library_names(root)
     summ = summary_files(root, names)
@@ -521,6 +605,7 @@ def ask(root, groups, need_all=False, entities=False, max_files=5, per_file=4, p
     out = Out(budget)
     summary_hits, searched, found, secondary_hits = {}, 0, [], 0
     index_state, notes_hits, entity_hits = "skipped", 0, 0
+    group_hits, shown_named = [0] * len(rxs), 0
     out.add(f"library: {root}")
     for k, (words, notes) in enumerate(expanded, 1):
         out.add(f"keyword {k}: {' | '.join(words)}" + (f"  [added: {'; '.join(notes)}]" if notes else ""))
@@ -540,6 +625,7 @@ def ask(root, groups, need_all=False, entities=False, max_files=5, per_file=4, p
                               "omitted_blocks": len(out.left), "elapsed_seconds": round(time.monotonic()-started, 6),
                               "actual_tokens": None}, sort_keys=True), file=sys.stderr)
         text = "\n".join(out.parts) + "\n"
+        mark("output_ms")
         if stats is not None:
             stats.update(added_wordings=sum(len(n) for _, n in expanded), summary_hits=summary_hits,
                          sources_searched=searched, sources_hit=len(found),
@@ -547,7 +633,9 @@ def ask(root, groups, need_all=False, entities=False, max_files=5, per_file=4, p
                          truncated_chars=bool(out.left), omitted_blocks=len(out.left),
                          metadata_omitted=out.metadata_omitted, output_chars=len(text), index=index_state,
                          notes_hits=notes_hits, entity_hits=entity_hits, secondary_hits=secondary_hits,
-                         include_secondary=include_secondary)
+                         include_secondary=include_secondary, group_hits=group_hits, shown_named=shown_named,
+                         stages=marks, cpus=processes(), summaries=sorted(summ.values()),
+                         ranked=[x[0] for x in found])
         return text
 
     card_text = ""     # every status card block holding the keywords: the files it names rank first
@@ -604,6 +692,7 @@ def ask(root, groups, need_all=False, entities=False, max_files=5, per_file=4, p
         if len(nfound) > shown_notes:
             out.add("also in the quick notes: " + ", ".join(f for f, _, _ in nfound[shown_notes:shown_notes + 15])
                     + (" ..." if len(nfound) > shown_notes + 15 else ""))
+    mark("summary_ms")
 
     if mode == "L1":
         if manifest:
@@ -656,12 +745,17 @@ def ask(root, groups, need_all=False, entities=False, max_files=5, per_file=4, p
     for (f, name_got), (hits, date) in zip(jobs, scan_sources(root, rxs, need_all, jobs)):
         if hits:
             in_meta = any(b[3] == "front matter" for b, _ in hits)
-            rank[f] = (len(name_got.union(*(got for _, got in hits))), date)
+            held = name_got.union(*(got for _, got in hits))
+            rank[f] = (len(held), date)
+            for k in held:
+                group_hits[k] += 1
             found.append((f, hits, bool(name_got), in_meta))
+    mark("scan_ms")
     stems = sorted(f[:-3] for f in files if f.endswith(".md")) if card_text else []
     named = {x[0] for x in found if card_text and cited(card_text, x[0][:-3], stems)}
-    # secondary sources last (unless asked for); then files the status card names; then more keywords
-    # held; then a keyword in the file name (or its source file name in the index); then in the front
+    # secondary sources last (unless asked for); then more keywords held; then files the status card
+    # names (after the keywords: a card names many files for one common keyword, and they would fill the
+    # window ahead of files holding every keyword); then a keyword in the file name (or its source file name in the index); then in the front
     # matter; then the newer document date (undated after dated); then more blocks; then by name
     secondary = () if include_secondary else secondary_prefixes(root)
     secondary_hits = sum(1 for x in found if secondary and x[0].startswith(secondary))
@@ -669,9 +763,11 @@ def ask(root, groups, need_all=False, entities=False, max_files=5, per_file=4, p
     def order(x):
         f = x[0]
         groups, date = rank[f]
-        return (bool(secondary) and f.startswith(secondary), f not in named, -groups, not x[2], not x[3],
+        return (bool(secondary) and f.startswith(secondary), -groups, f not in named, not x[2], not x[3],
                 not date, -int(date.replace("-", "")) if date else 0, -len(x[1]), f)
     found.sort(key=order)
+    shown_named = sum(x[0] in named for x in found[:max_files])
+    mark("rank_ms")
     if manifest:
         # Preserve full navigation outside the short conversational window.
         inventory = {'schema': 1, 'root': os.path.realpath(root), 'scope': 'eligible root source files',
@@ -687,6 +783,12 @@ def ask(root, groups, need_all=False, entities=False, max_files=5, per_file=4, p
     if secondary_hits:
         out.add(f"secondary sources ranked last: {secondary_hits} with hits; rerun with --include-secondary "
                 "when the question is about who said what or when, or the other sources do not answer it")
+    # names only, so that the reader can open the next files instead of searching again; part of the
+    # budget is kept for them, since a broad question is where the blocks use it up
+    after = found[max_files:]
+    following = [f"{f} ({len(h)})" for f, h, _, _ in after[:NEXT_FILES]]
+    kept = min(budget // NAMES_SHARE, sum(len(x) + 2 for x in following) + LINE_CHARS // 2) if following else 0
+    out.budget -= kept
     for f, hits, in_name, in_meta in found[:max_files]:
         lines = read_lines(os.path.join(root, f))
         tag = (" | named in the status card" if f in named else "") + (" | keyword in the file name"
@@ -697,16 +799,14 @@ def ask(root, groups, need_all=False, entities=False, max_files=5, per_file=4, p
                 out.add(f"({len(hits) - k} more blocks in this file)")
                 break
             out.add(block_text(lines, b), f"{f} lines {b[0]}-{b[1]}")
-    if len(found) > max_files:
-        rest = found[max_files:]
-        by_name = [x[0] for x in rest if x[2]]
+    out.budget += kept
+    if following:
+        out.names("next in rank (blocks): ", following)
+        by_name = [x[0] for x in after[NEXT_FILES:] if x[2]]
         if by_name:
-            out.add("also with a keyword in the file name: " + ", ".join(by_name[:MANY_FILES])
-                    + (" ..." if len(by_name) > MANY_FILES else ""))
-        others = [x for x in rest if not x[2]]
-        if others:
-            out.add("also with hits: " + ", ".join(f"{f} ({len(h)})" for f, h, _, _ in others[:15])
-                    + (" ..." if len(others) > 15 else ""))
+            out.names("further down, with a keyword in the file name: ", by_name[:NAMED_FILES])
+            if len(by_name) > NAMED_FILES:
+                out.add(f"({len(by_name) - NAMED_FILES} more with a keyword in the file name)")
     if len(found) > MANY_FILES:
         out.add(f"many files hit ({len(found)}): add a keyword for the subject or occasion, or rerun with --all "
                 "(every keyword in one block) to narrow")

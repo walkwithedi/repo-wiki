@@ -11,9 +11,14 @@ conclusions into a filed topic file without touching its body, and clearing the 
       Refused: no mark in TOPIC, an existing OUT, an empty HEAD or one that still carries the mark,
       front matter that is not closed, and a HEAD that drops the original line TOPIC's head has.
       The written body is compared with the old one byte for byte before the result is reported.
-  done QUEUE --name FILE [--name FILE ...]
+  done QUEUE --name FILE [--name FILE ...] --reads READS --library ROOT
       Removes those rows from a work-folder copy of the queue. Refuses a queue that sits in a library
-      root (next to _kb.json): delivery puts the copy back.
+      root (next to _kb.json): delivery puts the copy back. READS is a JSON file that shows each file was
+      read, not only its name and size: {"<file>": {"read": "full" | "part", "quote": "<a passage of the
+      body>"}}. The quote (QUOTE_CHARS characters or more, or the whole body when it is shorter) must
+      stand in the body of ROOT/<file>, after its front matter or its pending mark; white space does not
+      count. When one file fails, nothing is removed; the ones named must be read, or left out of --name
+      so that they stay in the queue. Rows whose file is no longer in ROOT need no quote.
 
 --library ROOT (before or after the subcommand) names the library for the usage log when the queue and
 topic files are work-folder copies outside it.
@@ -21,6 +26,7 @@ topic files are work-folder copies outside it.
 stdout: the result. stderr: log. Exit codes: 0 ok; 2 bad arguments or unreadable file; 3 refused.
 """
 import argparse
+import json
 import logging
 import os
 import sys
@@ -32,6 +38,7 @@ import kbusage  # noqa: E402
 log = logging.getLogger("consolidate")
 PENDING_MARK = "<!-- kb:conclusions-pending -->"
 YES = ("yes", "是", "y", "true")
+QUOTE_CHARS = 12  # shortest passage that shows a file was opened
 
 
 def read(path):
@@ -128,6 +135,34 @@ def cmd_fill(a):
     return 0
 
 
+def body_of(text):
+    """The text after the pending mark, else after the front matter, without white space."""
+    if PENDING_MARK in text:
+        text = text.split(PENDING_MARK, 1)[1]
+    elif head_closed(text) and text.startswith("---"):
+        text = text.split("\n---", 1)[1]
+    return "".join(text.split())
+
+
+def unread(names, reads, root):
+    """[(file, why its entry in reads does not show it was read)]"""
+    out = []
+    for n in names:
+        path = os.path.join(root, n)
+        if not os.path.isfile(path):
+            continue
+        entry = reads.get(n)
+        if not isinstance(entry, dict) or entry.get("read") not in ("full", "part"):
+            out.append((n, 'no entry with read "full" or "part"'))
+            continue
+        body, quote = body_of(read(path)), "".join(str(entry.get("quote") or "").split())
+        if len(quote) < min(QUOTE_CHARS, len(body)):
+            out.append((n, f"quote shorter than {QUOTE_CHARS} characters"))
+        elif quote not in body:
+            out.append((n, "quote not found in the body"))
+    return out
+
+
 def cmd_done(a):
     if os.path.isfile(os.path.join(os.path.dirname(os.path.abspath(a.queue)), kbconf.KB_JSON)):
         print("refused: the queue sits in a library root; work on the copy in the work folder")
@@ -135,14 +170,36 @@ def cmd_done(a):
     lines = read(a.queue).rstrip("\n").split("\n")
     want = set(a.name)
     hits = [(i, c[0]) for i, c in rows(lines) if c[0] in want]
+    if not a.library:
+        log.error("--library is needed: the quotes are checked against its files")
+        return 2
+    try:
+        reads = json.loads(read(a.reads))
+    except ValueError as e:
+        log.error("%s is not JSON: %s", a.reads, e)
+        return 2
+    if not isinstance(reads, dict):
+        log.error("%s: an object with one entry for each file is expected", a.reads)
+        return 2
+    names = sorted({n for _, n in hits})
+    bad = unread(names, reads, a.library)
+    if bad:
+        for n, why in bad:
+            print(f"refused: {n}: {why}")
+        print(f"nothing removed; read these {len(bad)} files, or leave them out so that they stay in the queue")
+        getattr(a, "event", {}).update(files=len(want), ok=0, failed=len(bad))
+        return 3
+    levels = [reads[n]["read"] for n in names if isinstance(reads.get(n), dict) and "read" in reads[n]]
     drop, found = {i for i, _ in hits}, {n for _, n in hits}
     for n in sorted(want - found):
         print(f"not in the queue: {n}")
     kept = [ln for i, ln in enumerate(lines) if i not in drop]
     with open(a.queue, "w", encoding="utf-8", newline="\n") as f:
         f.write("\n".join(kept) + "\n")
-    print(f"removed {len(drop)} rows; {len(rows(kept))} files still wait")
-    getattr(a, "event", {}).update(files=len(want), ok=len(drop), failed=len(want) - len(found))
+    print(f"removed {len(drop)} rows (read in full {levels.count('full')}, in part {levels.count('part')}); "
+          f"{len(rows(kept))} files still wait")
+    getattr(a, "event", {}).update(files=len(want), ok=len(drop), failed=len(want) - len(found),
+                                   read_full=levels.count("full"), read_part=levels.count("part"))
     return 0
 
 
@@ -154,6 +211,7 @@ def main():
     p = sub.add_parser("list"); p.add_argument("queue"); p.add_argument("--limit", type=int, default=0)
     p = sub.add_parser("fill"); p.add_argument("topic"); p.add_argument("head"); p.add_argument("out")
     p = sub.add_parser("done"); p.add_argument("queue"); p.add_argument("--name", action="append", required=True)
+    p.add_argument("--reads", required=True, help="JSON file: how far each file was read, with a quote from its body")
     kbusage.add_args(ap)
     ap.add_argument("--library", help="library root, for the usage log when working on work-folder copies")
     kbusage.add_sub_args(sub)

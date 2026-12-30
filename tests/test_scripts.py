@@ -1201,13 +1201,51 @@ class ConsolidateTest(Tmp):
         self.assertIn("queue: 2 files, oldest filed 2026-10-01 10:00", out)
         self.assertIn("a.md | a.txt | 2026-10-01 10:00 | close-read", out)
         self.assertNotIn("b.md |", out)
-        out = run("consolidate.py", "done", self.p("work", "_Consolidation-Queue.md"), "--name", "a.md",
-                  "--name", "zz.md").stdout
+        p = self.done({}, "a.md", queue=self.p("lib", "_Consolidation-Queue.md"))
+        self.assertEqual(p.returncode, 3)
+        self.assertIn("library root", p.stdout)
+        out = self.done({}, "a.md", "zz.md").stdout   # the library no longer holds a.md: no quote needed
         self.assertIn("not in the queue: zz.md", out)
         self.assertIn("1 files still wait", out)
         self.assertNotIn("| a.md |", read(self.p("work", "_Consolidation-Queue.md")))
-        p = run("consolidate.py", "done", self.p("lib", "_Consolidation-Queue.md"), "--name", "a.md", check=False)
-        self.assertEqual(p.returncode, 3)
+
+    def done(self, reads, *names, queue=None):
+        write(self.p("work", "reads.json"), json.dumps(reads, ensure_ascii=False))
+        return run("consolidate.py", "done", queue or self.p("work", "_Consolidation-Queue.md"),
+                   *(x for n in names for x in ("--name", n)), "--reads", self.p("work", "reads.json"),
+                   "--library", self.p("lib"), check=False)
+
+    def test_done_asks_for_a_quote_from_the_body(self):
+        write(self.p("lib", "_kb.json"), json.dumps({"schema": 1}))
+        write(self.p("lib", "a.md"), '---\ntitle: "Title of the first file"\n---\n\nHead words of this file.\n' + PENDING
+              + "\n\nThe rate rises\nto 5% in May.\n")
+        write(self.p("lib", "b.md"), '---\ntitle: "Second"\n---\n\nShort.\n')
+        queue = self.p("work", "_Consolidation-Queue.md")
+        before = read(queue)
+        good = {"read": "part", "quote": "The rate rises to 5%"}
+        for entry, why in ((None, "no entry"), ({"read": "name", "quote": "The rate rises to 5%"}, "no entry"),
+                           ({"read": "full", "quote": "The rate"}, "shorter than 12"),
+                           ({"read": "full"}, "shorter than 12"),
+                           ({"read": "full", "quote": "Title of the first file"}, "not found in the body"),
+                           ({"read": "full", "quote": "Head words of this file."}, "not found in the body")):
+            p = self.done({"a.md": entry, "b.md": {"read": "full", "quote": "Short."}}, "a.md", "b.md")
+            self.assertEqual(p.returncode, 3, p.stdout + p.stderr)
+            self.assertIn("refused: a.md: ", p.stdout)
+            self.assertIn(why, p.stdout)
+            self.assertNotIn("refused: b.md", p.stdout)
+            self.assertEqual(read(queue), before)
+        p = self.done({"a.md": good, "b.md": {"read": "full", "quote": "Short."}}, "a.md", "b.md")
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertIn("removed 2 rows (read in full 1, in part 1); 0 files still wait", p.stdout)
+
+    def test_done_needs_the_library_and_readable_reads(self):
+        queue = self.p("work", "_Consolidation-Queue.md")
+        write(self.p("work", "reads.json"), "{}")
+        args = ("consolidate.py", "done", queue, "--name", "a.md", "--reads", self.p("work", "reads.json"))
+        self.assertEqual(run(*args, check=False).returncode, 2)
+        for text in ("not json", "[]"):
+            write(self.p("work", "reads.json"), text)
+            self.assertEqual(run(*args, "--library", self.p("lib"), check=False).returncode, 2)
 
 
 class IntakeSettingsTest(Tmp):
@@ -1737,8 +1775,43 @@ class KbAskTest(Tmp):
             write(os.path.join(self.lib, f"05_Ops_memo_N{k:02d}.md"), "# N\n\nshared word here.\n")
         write(os.path.join(self.lib, "05_Ops_memo_shared word.md"), "# S\n\nshared word.\n")
         out = kbfind("ask", self.lib, "--q", "shared word", "--max-files", "0")
-        self.assertIn("also with a keyword in the file name: 05_Ops_memo_shared word.md", out)
+        self.assertIn("next in rank (blocks): 05_Ops_memo_shared word.md (1), 05_Ops_memo_N00.md (1), ", out)
+        self.assertIn("05_Ops_memo_N28.md (1)\n", out)  # 30 names in rank order, then no more
+        self.assertNotIn("N29", out)
+        self.assertNotIn("further down", out)
         self.assertIn("many files hit (33)", out)
+
+
+    def test_ask_more_keywords_before_the_status_card(self):
+        write(os.path.join(self.lib, "00_Status-Card.md"), "# Status card\n\n1. Epsilon rule (basis: 05_Ops_memo_Cited)\n")
+        write(os.path.join(self.lib, "05_Ops_memo_Cited.md"), "# Cited\n\nEpsilon once.\n")
+        write(os.path.join(self.lib, "05_Ops_memo_Both.md"), "# Both\n\nEpsilon here.\n\nOmega there.\n")
+        write(os.path.join(self.lib, "05_Ops_memo_One.md"), "# One\n\n" + "Epsilon again.\n\n" * 3)
+        out = kbfind("ask", self.lib, "--q", "Epsilon", "--q", "Omega")
+        at = [out.index(f"= 05_Ops_memo_{n}.md") for n in ("Both", "Cited", "One")]
+        self.assertEqual(at, sorted(at))
+        self.assertIn("= 05_Ops_memo_Cited.md | 1 blocks | 4 lines | named in the status card\n", out)
+
+    def test_ask_names_further_down(self):
+        for k in range(43):
+            write(os.path.join(self.lib, f"05_Ops_memo_{'long title ' * 5}Sigma N{k:02d}.md"), "# N\n\nnothing.\n")
+        out = kbfind("ask", self.lib, "--q", "Sigma", "--max-files", "1")
+        names = [ln for ln in out.split("\n") if "Sigma N" in ln and not ln.startswith("=")]
+        self.assertGreater(len(names), 3)
+        self.assertLessEqual(max(map(len, names)), 700)
+        self.assertNotIn("shortened", out)
+        self.assertEqual([k for k in range(43) if f"Sigma N{k:02d}.md" in out], list(range(41)))
+        self.assertIn("further down, with a keyword in the file name: ", out)
+        self.assertIn("(2 more with a keyword in the file name)", out)
+
+    def test_ask_keeps_room_for_the_next_names(self):
+        for k in range(40):
+            write(os.path.join(self.lib, f"05_Ops_memo_N{k:02d}.md"), "# N\n\nSigma " + "text " * 300 + "\n")
+        out = kbfind("ask", self.lib, "--q", "Sigma", "--max-files", "10", "--max-chars", "8000")
+        self.assertIn("omitted blocks: ", out)
+        self.assertIn("next in rank (blocks): 05_Ops_memo_N10.md (1), ", out)
+        self.assertNotIn("shortened metadata: 1", out)
+        self.assertLess(len(out), 8000 + 1000)
 
 
 CARD = """# 状态卡

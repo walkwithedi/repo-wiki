@@ -26,6 +26,7 @@ class UsageTests(unittest.TestCase):
         self.env = patch.dict(os.environ, {'XDG_CACHE_HOME': str(self.base / 'cache')})
         self.env.start(); self.addCleanup(self.env.stop)
         os.environ.pop('KB_QUERY_SESSION', None)
+        os.environ.pop('CLAUDE_CODE_SESSION_ID', None)
 
     def raw(self, **extra):
         raw = {'schema': kbconf.SCHEMA, 'label': 'Example', 'timezone': '+08:00'}
@@ -165,6 +166,61 @@ class UsageTests(unittest.TestCase):
         old = kbusage.record(self.root, "script")
         self.assertEqual(old["session"], "unknown")
         self.assertNotIn("session_inherited", old)
+
+    def test_host_conversation_joins_records(self):
+        self.write_kb(usage_log={"enabled": True})
+        with patch.dict(os.environ, {'CLAUDE_CODE_SESSION_ID': 'host-1'}):
+            first = kbusage.record(self.root, "script")
+            given = kbusage.record(self.root, "script", session="s1")
+            later = kbusage.record(self.root, "script")
+        host = kbusage.session_hash('host-1')
+        # no session given or used before: the host conversation is the session
+        self.assertEqual((first["session"], first["host"], 'session_inherited' in first), (host, host, False))
+        self.assertEqual((given["session"], given["host"]), (kbusage.session_hash("s1"), host))
+        self.assertEqual((later["session"], later["session_inherited"]), (kbusage.session_hash("s1"), True))
+        with patch.dict(os.environ, {'CLAUDE_CODE_SESSION_ID': 'host-2'}):
+            other = kbusage.record(self.root, "script")
+        # another host conversation in the same spool does not inherit the session
+        self.assertEqual((other["session"], 'session_inherited' in other), (kbusage.session_hash('host-2'), False))
+        self.assertIsNone(kbusage.record(self.root, "script")["host"])
+
+    def test_answer_basis_ranks(self):
+        self.write_kb(usage_log={"enabled": True})
+        for name in ('00_Status-Card.md', 'a.md', 'b.md', 'c.md', 'd.md'):
+            (self.root / name).write_text('x', encoding='utf-8')
+        first = kbusage.save_ranking(self.root, 's1', ['a.md', 'c.md', 'b.md'], 1, ['00_Status-Card.md'])
+        second = kbusage.save_ranking(self.root, 's1', ['d.md', 'x.md', 'b.md'], 1)
+        kbusage.save_ranking(self.root, 'someone-else', ['c.md'], 1)
+        p = self.run_cli('note', '--event', 'answer', '--session', 's1', '--json', json.dumps(
+            {'result': 'answered', 'other_searches': 2,
+             'basis': ['00_Status-Card.md', 'a.md', './b.md', 'c.md', 'gone.md', 'notes/n.md', 'a.md']}))
+        self.assertEqual(p.returncode, 0, p.stderr)
+        rec = self.spool_lines()[-1]
+        self.assertEqual((rec['basis_files'], rec['other_searches']), (6, 2))
+        rows = {r['file']: r for r in rec['basis']}
+        self.assertEqual(rows['00_Status-Card.md'], {'file': '00_Status-Card.md', 'kind': 'summary'})
+        self.assertEqual((rows['a.md']['rank'], rows['a.md']['shown'], rows['a.md']['ranking']), (1, True, first))
+        self.assertEqual((rows['b.md']['rank'], rows['b.md']['shown']), (3, False))
+        self.assertEqual((rows['c.md']['rank'], rows['c.md']['shown']), (2, False))   # not the other conversation's
+        self.assertEqual((rows['gone.md']['rank'], rows['gone.md']['missing']), (None, True))
+        self.assertEqual((rows['notes/n.md']['kind'], 'rank' in rows['notes/n.md']), ('other', False))
+        self.assertNotEqual(first, second)
+        bad = self.run_cli('note', '--event', 'answer', '--json', '{"result": "answered", "basis": "a.md"}')
+        self.assertEqual(bad.returncode, 2)
+        self.assertIn('basis must be a list', bad.stderr)
+
+    def test_rankings_are_capped_and_follow_the_host_conversation(self):
+        self.write_kb(usage_log={"enabled": True})
+        with patch.object(kbusage, 'RANKINGS_KEPT', 3):
+            for i in range(5):
+                kbusage.save_ranking(self.root, 's1', [f'{i}.md'], 1)
+        self.assertEqual([r['files'] for _, r in kbusage.rankings(self.root, 's1')], [['2.md'], ['3.md'], ['4.md']])
+        with patch.dict(os.environ, {'CLAUDE_CODE_SESSION_ID': 'host-1'}):
+            kbusage.save_ranking(self.root, 's2', ['z.md'], 1)
+            row, = kbusage.basis_ranks(self.root, 'mistyped', ['z.md'])
+        self.assertEqual((row['rank'], row['shown']), (1, True))
+        self.write_kb()
+        self.assertIsNone(kbusage.save_ranking(self.root, 's1', ['a.md'], 1))
 
     def test_note_cli_reads_json_from_stdin(self):
         self.write_kb(usage_log={"enabled": True})
@@ -313,6 +369,7 @@ class FlushTests(unittest.TestCase):
         self.env = patch.dict(os.environ, {'XDG_CACHE_HOME': str(self.base / 'cache'), 'GIT_TERMINAL_PROMPT': '0'})
         self.env.start(); self.addCleanup(self.env.stop)
         os.environ.pop('KB_QUERY_SESSION', None)
+        os.environ.pop('CLAUDE_CODE_SESSION_ID', None)
         subprocess.run(['git', 'init', '--bare', '-q', '-b', 'main', str(self.remote)], check=True)
         subprocess.run(['git', 'clone', '-q', str(self.remote), str(self.a)], stderr=subprocess.DEVNULL, check=True)
         git(self.a, 'config', 'user.name', 'Config User'); git(self.a, 'config', 'user.email', 'config@example.com')
@@ -747,6 +804,7 @@ class QueryEventTests(unittest.TestCase):
         self.env = patch.dict(os.environ, {'XDG_CACHE_HOME': str(self.base / 'cache'), 'GIT_TERMINAL_PROMPT': '0'})
         self.env.start(); self.addCleanup(self.env.stop)
         os.environ.pop('KB_QUERY_SESSION', None)
+        os.environ.pop('CLAUDE_CODE_SESSION_ID', None)
         subprocess.run(['git', 'init', '--bare', '-q', '-b', 'main', str(self.remote)], check=True)
         subprocess.run(['git', 'clone', '-q', str(self.remote), str(self.root)], stderr=subprocess.DEVNULL, check=True)
         git(self.root, 'config', 'user.name', 'Example'); git(self.root, 'config', 'user.email', 'example@example.com')
@@ -795,6 +853,24 @@ class QueryEventTests(unittest.TestCase):
         self.assertEqual(ev['freshness']['state'], 'consistent')
         self.assertEqual(ev['summary_hits'], {'status_card': 1, 'index': 1})
         self.assertEqual((ev['latest'], ev['entities']), (False, False))
+
+    def test_query_event_holds_what_a_review_needs(self):
+        self.write('示例项目_计划.md', '# 计划\n\n排期见附件。\n'); self.commit_all()
+        self.run_query('--q', '张三', '--q', '排期', '--max-files', '2', '--session', 's1')
+        ev = self.events()[-1]
+        self.assertEqual(ev['shown'][0], '示例项目_纪要.md')   # holds both keywords
+        self.assertEqual((len(ev['shown']), ev['sources_shown'], ev['sources_hit']), (2, 2, 3))
+        self.assertEqual((ev['group_hits'], ev['shown_named']), ([2, 2], 0))
+        self.assertEqual(set(ev['stages']), {'sync_ms', 'summary_ms', 'scan_ms', 'rank_ms', 'output_ms'})
+        self.assertTrue(all(isinstance(v, int) and v >= 0 for v in ev['stages'].values()))
+        self.assertLessEqual(sum(ev['stages'].values()), ev['elapsed_ms'] + 5)
+        head = subprocess.run(['git', '-C', str(self.root), 'rev-parse', 'HEAD'], capture_output=True, text=True)
+        self.assertEqual(ev['commit'], head.stdout.strip()[:12])
+        self.assertGreaterEqual(ev['cpus'], 1)
+        self.assertNotIn('ranked', ev); self.assertNotIn('summaries', ev)
+        (rid, ranking), = kbusage.rankings(self.root, 's1')
+        self.assertEqual((rid, len(ranking['files']), ranking['shown']), (ev['ranking'], 3, 2))
+        self.assertIn('00_Status-Card.md', ranking['summaries'])
 
     @unittest.skipIf(os.name == 'nt', 'closed pipes are reported differently there')
     def test_query_whose_reader_stops_early_is_no_failure(self):
@@ -904,6 +980,7 @@ class ScriptEventTests(unittest.TestCase):
         patcher = patch.dict(os.environ, {'XDG_CACHE_HOME': str(self.base / 'cache')})
         patcher.start(); self.addCleanup(patcher.stop)
         os.environ.pop('KB_QUERY_SESSION', None)
+        os.environ.pop('CLAUDE_CODE_SESSION_ID', None)
         self.env = dict(os.environ)
         self.write_kb(True)
         (self.root / '_kb-params.md').write_text('# 参数\n', encoding='utf-8')
