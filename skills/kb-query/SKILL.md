@@ -5,7 +5,7 @@ description: Answers questions from the user's Markdown knowledge base in a GitH
 
 # Knowledge base questions
 
-Version: 3.26.0
+Version: 3.27.0
 
 Read references/knowledge-workflow.md for task planning, evidence inventory, analysis,
 source appendices and derived-answer lineage. It extends source-grounded analysis
@@ -71,7 +71,7 @@ Rules:
 4. Never use the ignored files listed in references/config.md.
 5. Several copies of one summary file: use the most recently modified and add "several copies of this file exist; the newest was used".
 6. Search cap: one search and one reworded retry per keyword; at most 8 searches for one library and 4 more for each extra library. If evidence remains incomplete, expand or escalate per query-policy.md; never declare absence because a budget was reached.
-7. Several source files match: prefer the ones the matching status card blocks name, then those holding more of the keywords, then those with a keyword in the file name (or the source file name on their index line), then in the front matter, then the newest by document date; kbquery ranks them so. Start with the selected level’s file budget, expanding for necessary verification.
+7. Several source files match: prefer the ones holding more of the keywords, then those the matching status card blocks name, then those with a keyword in the file name (or the source file name on their index line), then in the front matter, then the newest by document date; kbquery ranks them so. Start with the selected level’s file budget, expanding for necessary verification. After the files shown it lists the next 30 by name in rank order: when the evidence is thin, open the ones whose names fit the question before searching again.
 8. Each library is searched with its own root only.
 
 Quick notes: notes taken since the last filing are not in the status card or sources yet, so every search also covers the notes folder (names.notes_dir), not its filed subfolder: kbquery prints their hits apart, before the source files; with a connector, search the notes folder with find_by_text, counting toward the cap. A note is unconfirmed: where it differs from the status card or a source file, those are current (Step 4, rules 1 and 8).
@@ -126,8 +126,8 @@ EOF
 
 ```
 python3 scripts/kbusage.py note <root> --event answer --session <id> --flush --json - <<'EOF'
-{"result": "<result>", "question": "<the user's question>", "searches": <n>, "final_mode": "<L1-L4>", "escalated": <bool>, "basis_files": <n>, "used_notes": <bool>, "used_snapshot": <bool>, "conflict": <bool>, "feedback": {"ref_seq": <seq>, "type": "<type>", "summary": "<the user's words, short>"}}
+{"result": "<result>", "question": "<the user's question>", "searches": <n>, "other_searches": <n>, "final_mode": "<L1-L4>", "escalated": <bool>, "basis": ["<file>", "<file>"], "used_notes": <bool>, "used_snapshot": <bool>, "conflict": <bool>, "feedback": {"ref_seq": <seq>, "type": "<type>", "summary": "<the user's words, short>"}}
 EOF
 ```
 
-result: answered, partial, coverage_incomplete, not_found or no_search; searches: kbquery.py calls this round; basis_files: basis files the answer rests on; feedback: item 1, left out when the message was not about an earlier answer. It prints the records, the answer last; keep the answer's seq.
+result: answered, partial, coverage_incomplete, not_found or no_search; searches: kbquery.py calls this round; other_searches: searches of the library this round by any other command (grep, find and the like; reading a file already known does not count), 0 when none; basis: full names, relative to the library root, of the files the answer rests on, also with citations on_request ([] when none): the script looks up where the searches had ranked each, so a file found some other way is listed too; feedback: item 1, left out when the message was not about an earlier answer. It prints the records, the answer last; keep the answer's seq.

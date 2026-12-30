@@ -64,7 +64,7 @@ class QueryLevels(unittest.TestCase):
             self.assertIn('2026-12-01', p.stdout)
         old = self.run_query('ask', self.root, '--q', 'REQ-001', '--max-files', 0)
         self.assertEqual(old.returncode, 0)
-        self.assertIn('also with hits', old.stdout)
+        self.assertIn('next in rank (blocks): ', old.stdout)
 
     def test_no_hit_missing_checkout_and_read_boundary(self):
         self.assertIn('no match in the library', self.run_query('ask', self.root, '--q', 'MISSING-ID').stdout)
@@ -131,6 +131,7 @@ class SeveralProcesses(unittest.TestCase):
         with patch.object(kbfind, 'file_hits', noted), patch.object(kbfind, 'PARALLEL_FILES', 10), \
                 patch.object(kbfind, 'processes', lambda: processes):
             text = kbfind.ask(str(self.root), ['Alpha', 'Beta|Gamma'], stats=stats, manifest=str(self.manifest), **options)
+        self.assertEqual((stats.pop('cpus'), len(stats.pop('stages'))), (processes, 4))   # these differ by run
         return text, stats, self.manifest.read_text(encoding='utf-8'), len(set(self.pids.read_text().split()))
 
     @unittest.skipUnless(sys.platform.startswith('linux'), 'one process elsewhere')

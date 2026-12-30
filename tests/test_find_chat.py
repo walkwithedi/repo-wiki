@@ -61,6 +61,21 @@ class PresentTests(unittest.TestCase):
         a, b = kbfind.wording_re(['git']), kbfind.wording_re(['\u6743'])
         self.assertEqual(kbfind.present('\u6743', [a, None, b]), [None, None, b])
 
+    def test_located_agrees_with_the_patterns_on_every_block(self):
+        r = random.Random(7)
+        bits = ['PA', 'atlas', '\u7532\u65b9', '\u65b9\u6848', 'a1', 'V2', '\uff0c', ' ', '\n', '\n\n', 'Pay',
+                '\u4e2da', '\u00c9', '\u00df', '\u0130', '| ']
+        words = ['PA', 'atlas', '\u7532\u65b9', '\u7532', 'a1', 'V2', '\u4e2da', 'a', '\u00c9', '\u6848P', 'x y', '.b']
+        for _ in range(3000):
+            text = ''.join(r.choice(bits) for _ in range(r.randint(0, 40)))
+            rxs = [kbfind.wording_re(r.sample(words, r.randint(1, 3))) for _ in range(2)]
+            where, lines = kbfind.located(text, rxs), text.split('\n')
+            for i in range(len(lines)):
+                end = min(len(lines), i + r.randint(1, 3))
+                block = '\n'.join(lines[i:end])
+                self.assertEqual(kbfind.groups_in(where, rxs, i + 1, end, block),
+                                 frozenset(k for k, rx in enumerate(rxs) if rx.search(block)), (block, text))
+
 
 if __name__ == '__main__':
     unittest.main()

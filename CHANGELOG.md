@@ -2,6 +2,28 @@
 
 Releases follow the "Version:" line of the three SKILL.md files; merging a version change to main publishes v<version> (.github/workflows/release.yml).
 
+## 3.27.0
+
+A broad search answers faster, ranks files that hold more of the keywords first, and names the next files instead of leaving them out. Consolidation takes a file off its queue only with a quote that shows it was read. The usage log records what is needed to judge how well searches find the files an answer rests on. kb-note changes only its shared files and version line.
+
+Querying
+- `kbfind.py` finds the lines that hold a keyword by string search and maps them to blocks, instead of trying each pattern on every block. The hits stay the same; the more blocks a search hits, the more time it saves.
+- Source files that hold more of the keywords now come before the ones the status card names. A card can name many files for one common keyword, and they filled the places ahead of files holding every keyword.
+- After the files shown with their blocks, the output lists the next 30 by name in rank order, then up to 10 further ones with a keyword in their file name. One eighth of the character budget is kept for these names.
+
+Consolidation
+- `consolidate.py done` needs `--reads` and `--library`. The reads file gives, for each file, whether it was read in full or in part and a passage from its body; the script compares the passage with the library file. When one file fails, nothing is taken off the queue. A command that calls `done` without these options now ends with an error.
+- `references/consolidate.md` says what counts as reading, lets a round take fewer files when they are long, and asks that every run of a scheduled task starts a new conversation and records one task at its end.
+
+Usage log
+- A query record adds the files shown in rank order, the number of files each keyword hit, the time of each stage and the commit of the library. The full rank order stays on the machine, for the last 30 queries, and is never pushed.
+- An answer note can list the files it rests on (`basis`); each is recorded with its best rank in the searches of the conversation and whether it was shown. `other_searches` counts searches made with other commands.
+- Every record carries a hash of the host program's conversation ID where there is one, so the searches and the answer of one conversation can be joined. A session is no longer inherited from another conversation.
+- A consolidation task records how many files were read in full, in part or not at all.
+
+Reading a library through a connector
+- `references/backend-connector.md` covers two limits that GitHub's contents API does not report: a listing stops at 1,000 entries, and a file between 1 MB and 100 MB comes back empty. It says how to notice both and what to use instead.
+
 ## 3.26.0
 
 The evidence check covers every item of the status card and looks only at what a change brought in. Deliveries and searches take less time in large libraries, and scheduled consolidation registers files, such as daily logs, that were put straight into the library folder. kb-note changes only its shared scripts and version line.

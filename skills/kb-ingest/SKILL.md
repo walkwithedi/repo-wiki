@@ -5,7 +5,7 @@ description: Files Office, PDF, mail, pictures and text into an evergreen Markdo
 
 # Knowledge base intake, archive, health check and init
 
-Version: 3.26.0
+Version: 3.27.0
 
 Read references/knowledge-workflow.md for task planning, evidence inventory, analysis,
 source appendices and derived-answer lineage. It extends source-grounded analysis
@@ -278,4 +278,4 @@ python3 scripts/kbusage.py note <root> --event task --session <id> --flush --jso
 EOF
 ```
 
-task_type: fast_intake, full_intake, consolidate, archive, lint, init, note_filing or person_fill; result: delivered, partial (only part of the round was delivered), stopped (nothing delivered) or nothing_to_do; request: the user's words that started the task; files: items handled this round; confirm_rounds: questions the user answered before delivery; omit stop_reason when not stopped. Consolidation, quick-note filing and person fill-in add proposed (conclusions, notes or facts put to the user), accepted, modified (accepted after a change) and rejected; consolidation adds conflicts (contradictions with existing conclusions found); scheduled consolidation counts every adopted conclusion as accepted. feedback: item 1; leave it out when the message was not about an earlier round. It prints the records, the task last; keep the task's seq for feedback.
+task_type: fast_intake, full_intake, consolidate, archive, lint, init, note_filing or person_fill; result: delivered, partial (only part of the round was delivered), stopped (nothing delivered) or nothing_to_do; request: the user's words that started the task; files: items handled this round; confirm_rounds: questions the user answered before delivery; omit stop_reason when not stopped. Consolidation, quick-note filing and person fill-in add proposed (conclusions, notes or facts put to the user), accepted, modified (accepted after a change) and rejected; consolidation adds conflicts (contradictions with existing conclusions found); scheduled consolidation counts every adopted conclusion as accepted. Consolidation also adds how far the files were read: read_full and read_part as consolidate.py done printed them (together they are files), and read_name, the files of the round that were not read and stay in the queue. feedback: item 1; leave it out when the message was not about an earlier round. It prints the records, the task last; keep the task's seq for feedback.
